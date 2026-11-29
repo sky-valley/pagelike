@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import httpServer from "node:http";
-import { expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { repoRoot, origin, davOrigin, state, contentType, cli } from "./pagelike.mjs";
 
 // ---------------------------------------------------------------------------
@@ -27,12 +27,29 @@ export function researchDir() {
   }
 }
 
-export const hasResearch = () => researchDir() !== null;
+/** Whether the upstream apps are checked out. With
+ * PAGELIKE_REQUIRE_UPSTREAM=1 (CI's acceptance job) their absence is an
+ * error rather than a reason to skip. */
+export function hasResearch() {
+  const ok = researchDir() !== null;
+  if (!ok && process.env.PAGELIKE_REQUIRE_UPSTREAM === "1") {
+    throw new Error("PAGELIKE_REQUIRE_UPSTREAM=1 but research/upstream is missing: run tools/research/clone_upstream.sh");
+  }
+  return ok;
+}
 export const upstream = (...p) => join(researchDir(), "upstream", ...p);
 
 /** A page of the docs snapshot (research/docs/2026-09-28/md). */
 export function docPage(name) {
-  return readFileSync(join(researchDir(), "docs", "2026-09-28", "md", `docs.pagelove.com_${name}.md`), "utf8");
+  const file = join(researchDir(), "docs", "2026-09-28", "md", `docs.pagelove.com_${name}.md`);
+  // The snapshot is PageLove's documentation, which the public repository
+  // doesn't carry (and CI doesn't crawl). Without it, the scenarios built
+  // from the docs' printed code skip; PAGELIKE_REQUIRE_DOCS=1 makes that an
+  // error for a release run.
+  if (!existsSync(file) && process.env.PAGELIKE_REQUIRE_DOCS !== "1") {
+    test.skip(true, `docs snapshot not available (research/docs/2026-09-28/md, page ${name})`);
+  }
+  return readFileSync(file, "utf8");
 }
 
 /** Fenced code blocks of a Markdown page, in order: [{lang, code}]. */
