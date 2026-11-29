@@ -67,5 +67,8 @@ decides compatibility for real apps.
   remains for XML selector writes, which keep their source (0003 §3).
 - Documents written by earlier pagelike versions keep their bytes until
   their next write.
-- Not probed, kept from the HTML5 tokenizer: CRLF handling, raw text in
-  iframe/noembed/noframes/plaintext, and `<script/>`.
+- Probed 2026-11-29 (LO-16): CR and CRLF are kept as written; iframe,
+  noembed, noframes and plaintext hold markup (pagelike had kept them raw
+  text from the HTML5 tokenizer, and now follows); `<script/>` is not empty
+  but opens raw text up to `</script>`; `<![CDATA[…]]>` is a comment in svg
+  and math too.

@@ -1,0 +1,88 @@
+{
+  "case": "liquid.probe-1129.cache-control",
+  "failures": null,
+  "observations": [
+    {
+      "step": "step 1 (static html)",
+      "method": "GET",
+      "path": "/_pl/liquid-probe-1129-cache-control-376792/plain.html",
+      "status": 200,
+      "headers": {
+        "content-type": "text/html",
+        "etag": "\"7042fc861c858bd5c6e7ff63eda69458f94d09aec0e00ba46a42be6380dcf020\"",
+        "last-modified": "Sun, 29 Nov 2026 20:39:33 GMT",
+        "vary": "Host, Range, Accept"
+      },
+      "body": "\u003c!DOCTYPE html\u003e\n\u003chtml\u003e\u003cbody\u003e\u003cp\u003estatic\u003c/p\u003e\n                \u003cdiv style=\"\n                            position: fixed;\n                            bottom: 0;\n                            left: 0;\n                            right: 0;\n                            padding: 8px;\n                            background: #f0f0f0;\n                            text-align: center;\n                            font-size: 12px;\n                            color: #666;\n                            z-index: 9999;\n                            opacity: 0.8;\n                            border-top: 1px solid #ddd;\n                        \"\u003e\n                    Powered by\n                    \u003ca href=\"https://pagelove.com/\" style=\"color: #4a90d9; text-decoration: none\"\u003ePagelove\u003c/a\u003e\n                \u003c/div\u003e\n            \u003c/body\u003e\u003c/html\u003e\n"
+    },
+    {
+      "step": "step 2 (liquid only)",
+      "method": "GET",
+      "path": "/_pl/liquid-probe-1129-cache-control-376792/liquid.html",
+      "status": 200,
+      "headers": {
+        "cache-control": "public, max-age=5",
+        "content-type": "text/html",
+        "etag": "W/\"5359f47d452bcd3805689204e6d01927d0e9e3571edadeff2ec9eac884addab3\"",
+        "vary": "Host, Range, Accept"
+      },
+      "body": "\u003c!DOCTYPE html\u003e\n\u003chtml\u003e\u003cbody\u003e\u003cp id=\"o\"\u003e2\u003c/p\u003e\n                \u003cdiv style=\"\n                            position: fixed;\n                            bottom: 0;\n                            left: 0;\n                            right: 0;\n                            padding: 8px;\n                            background: #f0f0f0;\n                            text-align: center;\n                            font-size: 12px;\n                            color: #666;\n                            z-index: 9999;\n                            opacity: 0.8;\n                            border-top: 1px solid #ddd;\n                        \"\u003e\n                    Powered by\n                    \u003ca href=\"https://pagelove.com/\" style=\"color: #4a90d9; text-decoration: none\"\u003ePagelove\u003c/a\u003e\n                \u003c/div\u003e\n            \u003c/body\u003e\u003c/html\u003e\n"
+    },
+    {
+      "step": "step 3 (liquid reading the query)",
+      "method": "GET",
+      "path": "/_pl/liquid-probe-1129-cache-control-376792/query.html?q=x",
+      "status": 200,
+      "headers": {
+        "cache-control": "public, max-age=5",
+        "content-type": "text/html",
+        "etag": "W/\"2bedc91aed4abbc45e381d1df5005dc79ed966540e65eae8f23ca9d0710212ed\"",
+        "vary": "Host, Range, Accept"
+      },
+      "body": "\u003c!DOCTYPE html\u003e\n\u003chtml\u003e\u003cbody\u003e\u003cp id=\"o\"\u003ex\u003c/p\u003e\n                \u003cdiv style=\"\n                            position: fixed;\n                            bottom: 0;\n                            left: 0;\n                            right: 0;\n                            padding: 8px;\n                            background: #f0f0f0;\n                            text-align: center;\n                            font-size: 12px;\n                            color: #666;\n                            z-index: 9999;\n                            opacity: 0.8;\n                            border-top: 1px solid #ddd;\n                        \"\u003e\n                    Powered by\n                    \u003ca href=\"https://pagelove.com/\" style=\"color: #4a90d9; text-decoration: none\"\u003ePagelove\u003c/a\u003e\n                \u003c/div\u003e\n            \u003c/body\u003e\u003c/html\u003e\n"
+    },
+    {
+      "step": "step 4 (resource binding)",
+      "method": "GET",
+      "path": "/_pl/liquid-probe-1129-cache-control-376792/bound.html",
+      "status": 200,
+      "headers": {
+        "cache-control": "private",
+        "content-type": "text/html",
+        "etag": "W/\"fae7090a48e70fb1c6cc5ffcf26849bce8e7a60bbd4fd4f2dd31cbabe9e571c4\"",
+        "vary": "Host, Range, Accept"
+      },
+      "body": "\u003c!DOCTYPE html\u003e\n\u003chtml\u003e\u003cbody\u003e\n\u003cp id=\"o\"\u003e1\u003c/p\u003e\n\n                \u003cdiv style=\"\n                            position: fixed;\n                            bottom: 0;\n                            left: 0;\n                            right: 0;\n                            padding: 8px;\n                            background: #f0f0f0;\n                            text-align: center;\n                            font-size: 12px;\n                            color: #666;\n                            z-index: 9999;\n                            opacity: 0.8;\n                            border-top: 1px solid #ddd;\n                        \"\u003e\n                    Powered by\n                    \u003ca href=\"https://pagelove.com/\" style=\"color: #4a90d9; text-decoration: none\"\u003ePagelove\u003c/a\u003e\n                \u003c/div\u003e\n            \u003c/body\u003e\u003c/html\u003e\n"
+    },
+    {
+      "step": "step 5 (paginated page 1: the paginator's text stays, the page's items follow it)",
+      "method": "GET",
+      "path": "/_pl/liquid-probe-1129-cache-control-376792/paged.html",
+      "status": 200,
+      "headers": {
+        "cache-control": "private",
+        "content-type": "text/html",
+        "etag": "W/\"38c002dbdc64a2f49103ee56a278c8fd95817f0dba1384f03286d9a44440a13b\"",
+        "link": "\u003c/_pl/liquid-probe-1129-cache-control-376792/paged.html?paginate:list:page=1\u003e; rel=\"first\"; title=\"list\", \u003c/_pl/liquid-probe-1129-cache-control-376792/paged.html?paginate:list:page=2\u003e; rel=\"last\"; title=\"list\", \u003c/_pl/liquid-probe-1129-cache-control-376792/paged.html?paginate:list:page=2\u003e; rel=\"next\"; title=\"list\"",
+        "vary": "Host, Range, Accept"
+      },
+      "body": "\u003c!DOCTYPE html\u003e\n\u003chtml\u003e\u003cbody\u003e\n\u003cul id=\"list\"\u003e\n  \n  \n  \n\u003cli\u003ea\u003c/li\u003e\u003cli\u003eb\u003c/li\u003e\u003c/ul\u003e\n\n                \u003cdiv style=\"\n                            position: fixed;\n                            bottom: 0;\n                            left: 0;\n                            right: 0;\n                            padding: 8px;\n                            background: #f0f0f0;\n                            text-align: center;\n                            font-size: 12px;\n                            color: #666;\n                            z-index: 9999;\n                            opacity: 0.8;\n                            border-top: 1px solid #ddd;\n                        \"\u003e\n                    Powered by\n                    \u003ca href=\"https://pagelove.com/\" style=\"color: #4a90d9; text-decoration: none\"\u003ePagelove\u003c/a\u003e\n                \u003c/div\u003e\n            \u003c/body\u003e\u003c/html\u003e\n"
+    },
+    {
+      "step": "step 6 (paginated page 2)",
+      "method": "GET",
+      "path": "/_pl/liquid-probe-1129-cache-control-376792/paged.html?paginate:page=2",
+      "status": 200,
+      "headers": {
+        "cache-control": "private",
+        "content-type": "text/html",
+        "etag": "W/\"cc484171e7b6f6a3da8848a39dbdb21dd8c05cd43c6385570d6f95e6d0af1df4\"",
+        "link": "\u003c/_pl/liquid-probe-1129-cache-control-376792/paged.html?paginate:list:page=1\u003e; rel=\"first\"; title=\"list\", \u003c/_pl/liquid-probe-1129-cache-control-376792/paged.html?paginate:list:page=2\u003e; rel=\"last\"; title=\"list\", \u003c/_pl/liquid-probe-1129-cache-control-376792/paged.html?paginate:list:page=1\u003e; rel=\"prev\"; title=\"list\"",
+        "vary": "Host, Range, Accept"
+      },
+      "body": "\u003c!DOCTYPE html\u003e\n\u003chtml\u003e\u003cbody\u003e\n\u003cul id=\"list\"\u003e\n  \n  \n  \n\u003cli\u003ec\u003c/li\u003e\u003c/ul\u003e\n\n                \u003cdiv style=\"\n                            position: fixed;\n                            bottom: 0;\n                            left: 0;\n                            right: 0;\n                            padding: 8px;\n                            background: #f0f0f0;\n                            text-align: center;\n                            font-size: 12px;\n                            color: #666;\n                            z-index: 9999;\n                            opacity: 0.8;\n                            border-top: 1px solid #ddd;\n                        \"\u003e\n                    Powered by\n                    \u003ca href=\"https://pagelove.com/\" style=\"color: #4a90d9; text-decoration: none\"\u003ePagelove\u003c/a\u003e\n                \u003c/div\u003e\n            \u003c/body\u003e\u003c/html\u003e\n"
+    }
+  ],
+  "outcome": "pass",
+  "target": "live"
+}

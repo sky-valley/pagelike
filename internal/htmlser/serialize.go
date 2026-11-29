@@ -109,7 +109,7 @@ func (s *serializer) node(n *html.Node) {
 		s.str("<!--" + n.Data + "-->")
 	case html.TextNode:
 		if s.o.PageLove {
-			if rawTextParent(n.Parent, false) {
+			if pageLoveRawText(n.Parent) {
 				s.str(n.Data)
 			} else {
 				s.str(escapePageLove(n.Data, false))
@@ -183,6 +183,19 @@ func attrName(a html.Attribute) string {
 	default: // xml, xlink
 		return a.Namespace + ":" + a.Key
 	}
+}
+
+// pageLoveRawText reports whether text in p is raw text in PageLove's model:
+// script, style and xmp only (LO-15, LO-16).
+func pageLoveRawText(p *html.Node) bool {
+	if p == nil || p.Type != html.ElementNode || p.Namespace != "" {
+		return false
+	}
+	switch p.Data {
+	case "style", "script", "xmp":
+		return true
+	}
+	return false
 }
 
 func rawTextParent(p *html.Node, scripting bool) bool {

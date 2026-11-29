@@ -6,6 +6,7 @@ import (
 
 	"github.com/sky-valley/pagelike/internal/dom"
 	"github.com/sky-valley/pagelike/internal/htmlser"
+	"golang.org/x/net/html"
 )
 
 // TestStoredFormMatchesLive parses each probe body with PageLove's model and
@@ -47,5 +48,29 @@ func TestNoscriptAttributeCannotBreakOut(t *testing.T) {
 	got := htmlser.String(doc, htmlser.Options{PageLove: true})
 	if strings.Contains(got, "</noscript><img") {
 		t.Fatalf("stored form lets the attribute close noscript: %q", got)
+	}
+}
+
+// TestMarkupInIframeNoembedNoframesPlaintext: live PageLove builds elements
+// inside iframe, noembed, noframes and plaintext (a selector "iframe b"
+// matched, and plaintext ended at its end tag), unlike HTML5's tokenizer
+// (live 2026-11-29, LO-16).
+func TestMarkupInIframeNoembedNoframesPlaintext(t *testing.T) {
+	for _, name := range []string{"iframe", "noembed", "noframes", "plaintext"} {
+		doc, _ := dom.BuildTree("<div><" + name + "><b>x</b>&amp;</" + name + "><p>after</p></div>")
+		div := doc.FirstChild
+		el := div.FirstChild
+		if el == nil || el.Data != name {
+			t.Fatalf("%s: first child %+v", name, el)
+		}
+		if b := el.FirstChild; b == nil || b.Type != html.ElementNode || b.Data != "b" {
+			t.Errorf("%s: content is not markup: %+v", name, b)
+		}
+		if b := el.FirstChild; b != nil && (b.NextSibling == nil || b.NextSibling.Data != "&") {
+			t.Errorf("%s: reference after the element not decoded as text", name)
+		}
+		if p := el.NextSibling; p == nil || p.Data != "p" {
+			t.Errorf("%s: element did not end at its end tag", name)
+		}
 	}
 }

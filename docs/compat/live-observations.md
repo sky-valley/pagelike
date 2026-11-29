@@ -409,3 +409,50 @@ revises LO-1 and decision 0003.
   - an unbound prefix is inert.
 
   See `docs/compat/decisions-2026-09-29/serialization.md`.
+
+## LO-16 (2026-11-29) Tokenizer edges, caching, json and single values, legacy groups
+
+Probes: `harness/cases/protocol/tokenizer-probes.yaml`,
+`harness/cases/liquid/probes-1129.yaml`,
+`harness/cases/permissions-identity/groupmembership-probes.yaml`; one run of
+five cases on a disposable host, observations in
+`harness/observations/live-2026-11-29-probe-backlog/`. Issues #7, #8, #9.
+
+- **Tokenizer** (the echo of each WebDAV PUT, and selector reads).
+  - CR and CRLF are stored as written, in text, attribute values, `pre` and
+    `textarea`.
+  - iframe, noembed, noframes and plaintext **hold markup**: `selector=iframe b`
+    answers `206 <b>i</b>`, and plaintext ends at `</plaintext>`.
+  - `<script/>` is not empty: it opens raw text up to `</script>`, so a
+    `<p id=after>` after it is text (`416` for `#after`). `<script src=a.js/>`
+    reads the value `a.js/`.
+  - `<![CDATA[…]]>` inside svg and math is a comment, as elsewhere (LO-15).
+  - **pagelike:** adopted the markup elements (it had kept HTML5's raw text);
+    the rest already matched. The five stored forms replay in
+    `TestStoredFormMatchesLive`.
+- **Caching.** Static HTML: no `Cache-Control`. A Liquid-only page, also one
+  reading `request.query`: `public, max-age=5`. A page with an `r:` binding,
+  and a paginated page (page 1 and 2): `private`, matching what the
+  2026-09-29 runs saw. **pagelike:** adopted.
+- **Pagination text.** The paginated element keeps its text children in
+  place and the page's items follow them:
+  `<ul>\n  <li>a</li>\n  <li>b</li>\n  <li>c</li>\n</ul>` with length 2 serves
+  `<ul>\n  \n  \n  \n<li>a</li><li>b</li></ul>`. **pagelike:** adopted, by moving
+  the text rather than the items so write-through anchors stay put.
+- **json.** No indent argument: filter error "json() indent argument must be
+  an integer"; `json: "2"`: the same error; `json: 0`: one element per line
+  with no indent (`[\n"x",\n"y"\n]`, `"items": [`); `json: 2`: two spaces.
+  A group_by hash printed its keys as `items`, `name`. **pagelike:** adopted
+  the indent forms and the string error; kept compact output without an
+  argument (keep-standard, the documented `{{ request | json }}`).
+- **Single values.** `sort` returns a hash or a string unchanged (adopted).
+  `where` returns it unchanged whatever the condition, and `concat` onto it
+  returns only the argument (kept: `[value]`, keep-standard).
+- **Legacy GroupMembership.** A disposable host has no identity provider, so
+  no live actor can sign in. With the wildcard member instead, a `Group`
+  whose `member` is `*` and a `GroupMembership` row whose `actor` is `*` both
+  leave an anonymous write `401`, on PageLove and pagelike alike: the probe
+  cannot tell whether the table is read. **pagelike:** keeps failing closed
+  (permissions C7). The current docs define only `Group`, and the ATS adds
+  the table only "in case the platform picks up this schema". The apps spec
+  now agrees (C-10, ACC-AT-4b).

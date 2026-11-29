@@ -36,10 +36,11 @@ const (
 	cPI                     // <? … ?> (XML)
 )
 
-// rawTextElements are the HTML elements whose content is RAWTEXT or RCDATA.
+// rawTextElements are the HTML elements whose content is raw or escapable
+// text in PageLove's model (LO-15); iframe, noembed and noframes hold markup
+// there (live 2026-11-29, LO-16).
 var rawTextElements = map[string]bool{
-	"script": true, "style": true, "title": true, "textarea": true,
-	"xmp": true, "iframe": true, "noembed": true, "noframes": true,
+	"script": true, "style": true, "title": true, "textarea": true, "xmp": true,
 }
 
 // newMarkupContext starts the machine for a template whose host is host:
