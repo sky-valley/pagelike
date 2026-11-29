@@ -80,7 +80,7 @@ once), UP-1..3; tier C = KB-13, KB-14, AT-8, SH-7, UP-4, UP-5 and RC-4
 | ACC-AT-2 | B | pass | `<table id="all-roles-data" hidden>` directly followed by `<tbody id="roles-body">`; broken `xmlns:example co=…` attribute handled |
 | ACC-AT-3 | B | pass | 1 MB PDF stored byte-for-byte as `application/pdf`; anonymous CV read 401 |
 | ACC-AT-4 | B | pass | Anonymous 401 with login link; admin1 200 and CV 200; bob 403 |
-| ACC-AT-4b | B | pass (deviation) | Per-email rules removed: admin3 still 200 through the `admins` Group. Group removed too: **403**, because pagelike ignores `GroupMembership` items by design (permissions R-PERM-7/R-PERM-61, contradiction C7, fail closed) whereas §7.6 expects 200. The ATS itself does not depend on it |
+| ACC-AT-4b | B | pass | Per-email rules removed: admin3 still 200 through the `admins` Group. Group removed too: 403, because `GroupMembership` items are ignored (permissions R-PERM-7/R-PERM-61, C7; apps C-10, reconciled 2026-11-29, LO-16). The ATS itself does not depend on it |
 | ACC-AT-5 | B | pass | Stage PUT → 206 with the new row; activity and interview POSTs answer the row; DELETE 2xx; no stray "null" |
 | ACC-AT-6 | B | pass | (a) 422 (b) 401 (c) 401 (d) 401; document unchanged |
 | ACC-AT-7 | B | pass | |
@@ -167,9 +167,6 @@ and teardown waits for the server to exit.
 - **ACC-KB-13 budgets** (tier C): met since the LO-15 document model (see
   the table). Every request still parses the whole stored document; a
   parsed-document cache per version would add headroom for larger boards.
-- **ACC-AT-4b GroupMembership-only**: pagelike follows the permissions area's
-  fail-closed decision (C7); apps.md C-10 wants the legacy table honoured.
-  One of the two specs needs reconciling.
 - **ACC-KB-14 role list** and **ACC-AT-9 part shape** follow the owning areas
   (R-PERM-74, R-PERM-63) where §7 is written differently.
 - Client/app issues found (not pagelike): beta-js drops `<td>`/`<tr>` bodies
