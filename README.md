@@ -225,6 +225,12 @@ directory.
   PageLove. `pagelike site set demo --frame-ancestors self,https://host.example`
   (or `serve --frame-ancestors` as the instance default) sends
   `Content-Security-Policy: frame-ancestors` on every page (a pagelike extension).
+- **Photo privacy:** JPEG, PNG and WebP images participants upload lose their
+  EXIF, XMP, IPTC and text metadata (GPS included) before they are stored;
+  pixels, colour profiles and orientation stay. Authored files are untouched.
+  `pagelike site set demo --image-metadata keep` turns it off (a pagelike
+  extension; PageLove stores uploads as sent). Apps that must run on PageLove
+  too can also strip in the browser (canvas re-encode).
 - **Authoring keys** never act as an end-user identity and are never sent to browsers.
 - **Local testing only:** `serve --dev-insecure-auth` accepts an
   `X-Pagelike-Dev-User` header. It refuses to start on a non-loopback address.

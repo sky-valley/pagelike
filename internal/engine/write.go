@@ -11,6 +11,7 @@ import (
 
 	"github.com/sky-valley/pagelike/internal/dom"
 	"github.com/sky-valley/pagelike/internal/errdoc"
+	"github.com/sky-valley/pagelike/internal/imagemeta"
 	"github.com/sky-valley/pagelike/internal/site"
 	"github.com/sky-valley/pagelike/internal/sse"
 	"github.com/sky-valley/pagelike/internal/store"
@@ -175,6 +176,14 @@ func (e *Engine) saveWhole(ctx context.Context, w *WriteCtx, method string) (*Re
 		nd.Body = op.Body
 		w.After, _ = site.ParseMarkup(ct, op.Body)
 	} else {
+		if op.Plane == Public && w.Site.Settings().ImageMetadata != "keep" {
+			// Participants' photos lose their metadata (pagelike extension).
+			stripped, _, err := imagemeta.Strip(op.Body)
+			if err != nil {
+				return nil, errdoc.New(http.StatusUnprocessableEntity, "InvalidImage", "The image could not be read, so its metadata could not be removed.")
+			}
+			op.Body = stripped
+		}
 		sha, size, err := w.Site.Store.WriteBlob(bytes.NewReader(op.Body))
 		if err != nil {
 			return nil, err

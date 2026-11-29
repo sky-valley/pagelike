@@ -43,7 +43,7 @@ See `/hosting/` and `/docs/development.md` for production steps.
 pagelike site create NAME [--default-get allow|deny]
 pagelike site list
 pagelike site delete NAME
-pagelike site set NAME --frame-ancestors LIST|none|any
+pagelike site set NAME [--frame-ancestors LIST|none|any] [--image-metadata strip|keep]
 ```
 
 | Flag | Type | Default | Meaning |
@@ -51,6 +51,7 @@ pagelike site set NAME --frame-ancestors LIST|none|any
 | `--data` | path | `./data` | data directory |
 | `--default-get` | enum | `allow` | unauthenticated `GET` policy: `allow` or `deny` |
 | `--frame-ancestors` | csv | | `set`: the site's framing policy (pagelike extension). `self` and http(s) origins send `Content-Security-Policy: frame-ancestors …` on every public-plane response; `none` refuses every frame; `any` removes the site's policy. Sign-in pages keep their own (`identity set --embed-origins`). |
+| `--image-metadata` | enum | `strip` | `set`: `strip` removes EXIF, XMP, IPTC and text chunks from JPEG, PNG and WebP images participants upload on the public plane, keeping pixels, colour profile and orientation (pagelike extension); `keep` stores them as sent, as PageLove. Authored files are never changed. |
 
 ## `pagelike key`
 

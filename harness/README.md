@@ -71,7 +71,7 @@ steps:
       method: GET
       path: ${P}/doc.html
       headers: {Range: "selector=h1"}
-      body: ""                       # string; or body_file
+      body: ""                       # string; or body_file (relative to the case file)
       raw_path: false                # true: send path as written, not percent-encoded
     expect:
       status: 206                    # int or list of acceptable ints

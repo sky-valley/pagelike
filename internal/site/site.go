@@ -55,6 +55,12 @@ type Settings struct {
 	// PageLove does, unless the instance sets a default. Sign-in pages keep
 	// their own policy (EmbedOrigins).
 	FrameAncestors []string `json:"frame_ancestors,omitempty"`
+	// ImageMetadata is what happens to the metadata (EXIF, XMP, IPTC, text
+	// chunks) of JPEG, PNG and WebP images participants upload on the
+	// public plane (pagelike extension): "" strips it before storing,
+	// keeping pixels and orientation; "keep" stores the bytes as sent, as
+	// PageLove does. Authored files are never changed.
+	ImageMetadata string `json:"image_metadata,omitempty"`
 	// SessionCookie overrides the session cookie name (default
 	// __Host-session on secure origins, pagelike_session otherwise).
 	SessionCookie string `json:"session_cookie,omitempty"`

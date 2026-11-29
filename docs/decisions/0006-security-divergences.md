@@ -19,6 +19,7 @@ one of these properties. The list is what was decided and why.
 | Errors don't leak other documents | uniqueness errors name the other document's path | withheld | `modeling.uniqueness.duplicate-across-documents` |
 | Declared constraints hold on every write path | WebDAV PUTs skip schema and shape checks | validated (the shop's closed Order shape keeps scripts out of orders written by its worker) | `modeling.write-paths.webdav-put-validated-by-schema`, `modeling.shapes.webdav-write-checked`, `apps.shop.order-shape-dav` |
 | Gates fail closed | a runtime error in a trigger's `when` is false, so the gate fails open | the request fails (500) | probe in `reacting.context.probe-0929.trigger-bindings` |
+| Participants don't publish where they took a photo | uploads are stored as sent, EXIF/XMP (often GPS) included; triggers can't rewrite binary bodies | JPEG, PNG and WebP uploads on the public plane lose their metadata, keeping pixels, colour profile and orientation; `image_metadata: keep` opts out (added 2026-11-29, issue #3) | `protocol.imagemeta.*` |
 | Stored markup can't turn into live script | `<` and `>` stay literal in attribute values while noscript content is markup, a mutation-XSS path | `<` and `>` escaped in attribute values (byte-level only) | `TestNoscriptAttributeCannotBreakOut` |
 
 Adopting PageLove's behaviour was judged **not** to weaken a boundary in

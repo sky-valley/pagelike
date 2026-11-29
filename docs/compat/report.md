@@ -173,6 +173,9 @@ weaken a documented protection:
 
   PageLove stores them unchecked, which leaves the shop's closed Order shape
   unable to keep a `<script>` out of orders its worker writes.
+- JPEG, PNG and WebP images participants upload lose their EXIF, XMP, IPTC
+  and text metadata before they are stored (`protocol.imagemeta.*`); a site
+  can keep them (`image_metadata: keep`). PageLove stores uploads as sent.
 - A runtime error in a trigger's `when` gate fails the request. PageLove
   treats it as false, so the gate fails open. This is recorded in
   `reacting.md`, measured by a probe step.

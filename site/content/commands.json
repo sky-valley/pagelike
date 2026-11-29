@@ -40,7 +40,9 @@
         {"name": "delete", "args": ["NAME"]},
         {"name": "set", "args": ["NAME"], "flags": [
           {"name": "--frame-ancestors", "type": "csv",
-           "note": "self and http(s) origins, none (refuse every frame) or any (no policy); sent on every public-plane response"}
+           "note": "self and http(s) origins, none (refuse every frame) or any (no policy); sent on every public-plane response"},
+          {"name": "--image-metadata", "type": "enum", "values": ["strip", "keep"], "default": "strip",
+           "note": "metadata of JPEG, PNG and WebP images participants upload; authored files are never changed"}
         ]}
       ]
     },

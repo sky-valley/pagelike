@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"sort"
@@ -411,7 +412,8 @@ func (rn *run) do(ctx context.Context, as, plane string, req *Request) (*respons
 	p := rn.expand(req.Path)
 	body := rn.expand(req.Body)
 	if req.BodyFile != "" {
-		b, err := os.ReadFile(req.BodyFile)
+		// Relative to the case file, as for site files.
+		b, err := os.ReadFile(path.Join(path.Dir(rn.c.File), req.BodyFile))
 		if err != nil {
 			return nil, err
 		}

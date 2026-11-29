@@ -194,6 +194,9 @@ func (t *LocalTarget) Setup(ctx context.Context, c *Case) (*Env, error) {
 	if v, ok := c.Site.Settings["sse_buffer_events"].(int); ok {
 		settings.SSEBufferEvents = v
 	}
+	if v, ok := c.Site.Settings["image_metadata"].(string); ok {
+		settings.ImageMetadata = v
+	}
 	if v, ok := c.Site.Settings["frame_ancestors"].([]any); ok {
 		for _, x := range v {
 			settings.FrameAncestors = append(settings.FrameAncestors, fmt.Sprint(x))
