@@ -24,13 +24,14 @@ const maxJSONDepth = 512
 
 var errJSONDepth = errors.New("json: value nested too deeply")
 
-// encodeJSON serializes v; indent > 0 pretty-prints with that many spaces.
+// encodeJSON serializes v: compact for indent < 0, otherwise one element per
+// line indented by that many spaces (0 included).
 func encodeJSON(v any, indent int) (string, error) {
 	var b bytes.Buffer
 	if err := writeJSON(&b, v, 0); err != nil {
 		return "", err
 	}
-	if indent <= 0 {
+	if indent < 0 {
 		return b.String(), nil
 	}
 	var out bytes.Buffer

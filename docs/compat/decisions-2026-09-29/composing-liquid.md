@@ -271,7 +271,10 @@ runs load as before. The run-2 file was renamed to match its content.
 
 ## Open items
 
-Observed while probing, outside the six cases, and not reconciled here:
+Observed while probing, outside the six cases, and not reconciled here.
+Items 1 to 4 were probed again and decided on 2026-11-29 (LO-16): 1 and 2
+adopted, 3 adopted for `json: n` and kept for bare `json`, 4 adopted for
+`sort` and kept for `where` and `concat`.
 
 1. **Whitespace inside a paginated element.** PageLove removes all element
    children and appends the page's slice after the remaining text nodes

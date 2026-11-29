@@ -189,7 +189,7 @@ func arrayFilters() map[string]filterSpec {
 		}),
 		"json":    jsonSpec(),
 		"jsonify": jsonSpec(),
-		"inspect": {fn: func(c *fcall) (any, error) { return encodeJSON(c.in, 0) }},
+		"inspect": {fn: func(c *fcall) (any, error) { return encodeJSON(c.in, -1) }},
 	}
 }
 
@@ -207,6 +207,11 @@ func listFilter(minArgs, maxArgs int, fn func(c *fcall, items []any) (any, error
 
 func sortSpec(natural bool) filterSpec {
 	return listFilter(0, 1, func(c *fcall, items []any) (any, error) {
+		if c.in != nil && !isList(c.in) {
+			// A single value sorts to itself, not to [value] (live
+			// 2026-09-29 and 2026-11-29, LO-16).
+			return c.in, nil
+		}
 		if err := c.st.charge(sortCost(len(items))); err != nil {
 			return nil, err
 		}
@@ -260,10 +265,20 @@ func matchSpec(step func(items []any, i int, match bool, out []any) ([]any, any,
 
 func jsonSpec() filterSpec {
 	return filterSpec{max: 1, fn: func(c *fcall) (any, error) {
+		if !c.has(0) || c.args[0] == nil {
+			return encodeJSON(c.in, -1) // compact (R-LIQ-190)
+		}
+		switch c.args[0].(type) {
+		case int, int64:
+		default: // live 2026-11-29 (LO-16)
+			return nil, filterError("json() indent argument must be an integer")
+		}
 		indent, err := c.integer(0, 0)
 		if err != nil {
 			return nil, err
 		}
+		// Any indent, 0 included, puts one element per line (live
+		// 2026-09-29 and 2026-11-29, LO-16).
 		return encodeJSON(c.in, int(min(max(indent, 0), 10)))
 	}}
 }
