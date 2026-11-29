@@ -365,13 +365,6 @@ func (e *Engine) QueryParts(ctx context.Context, s *site.Site, snap *site.Snapsh
 	matches := sel.MatchAll(root)
 	parts := make([]Part, 0, len(matches))
 	mod := time.UnixMilli(doc.ModifiedMS).UTC().Format(http.TimeFormat)
-	// PageLove's tree has no element the source did not write: an implied,
-	// empty <head> does not count among <body>'s preceding siblings.
-	var implied dom.Implied
-	if view != nil && !view.xml {
-		implied = dom.ImpliedFor(root, string(doc.Body))
-	}
-	skip := func(n *html.Node) bool { return implied[n] && n.Data == "head" && n.FirstChild == nil }
 	for _, m := range matches {
 		if !AuthorizeRead(snap, op, m) {
 			return nil, Denied(op.Principal, op.Path)
@@ -384,7 +377,7 @@ func (e *Engine) QueryParts(ctx context.Context, s *site.Site, snap *site.Snapsh
 		parts = append(parts, Part{Body: frag, ETag: tag, Header: [][2]string{
 			{"Content-Type", markupType(doc.ContentType)},
 			{"Content-Location", (&url.URL{Path: doc.Path}).EscapedPath()},
-			{"Content-Range", "selector " + NthChildPath(m, skip)},
+			{"Content-Range", "selector " + NthChildPath(m)},
 			{"ETag", tag},
 			{"Last-Modified", mod},
 			{"Content-Length", strconv.Itoa(len(frag))},
@@ -395,13 +388,13 @@ func (e *Engine) QueryParts(ctx context.Context, s *site.Site, snap *site.Snapsh
 
 // NthChildPath is the document-rooted selector PageLove reports for a
 // QUERY match: every step "name:nth-child(i)", html and body included
-// (live 2026-09-28). Siblings for which skip reports true are not counted.
-func NthChildPath(n *html.Node, skip func(*html.Node) bool) string {
+// (live 2026-09-28).
+func NthChildPath(n *html.Node) string {
 	var steps []string
 	for x := n; x != nil && x.Type == html.ElementNode; x = x.Parent {
 		i := 1
 		for c := x.PrevSibling; c != nil; c = c.PrevSibling {
-			if c.Type == html.ElementNode && (skip == nil || !skip(c)) {
+			if c.Type == html.ElementNode {
 				i++
 			}
 		}

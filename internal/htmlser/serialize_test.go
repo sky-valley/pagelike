@@ -104,8 +104,8 @@ func parseHTML5(src string) (*html.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	dom.FixComments(doc, src)
-	dom.FixAttrOrder(doc, src)
+	fixComments(doc, src)
+	fixAttrOrder(doc, src)
 	return doc, nil
 }
 

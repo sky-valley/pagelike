@@ -34,8 +34,11 @@ selectors match, which is to say what the protocol does.
 ## Rules
 
 - Runtime code never calls `html.Parse`, `html.ParseFragment` or
-  `html.Render`. `FixComments`, `FixAttrOrder` and the `htmlser` default
-  (html5ever-compatible) mode survive only for htmlser's own tests.
+  `html.Render`. The `htmlser` default (html5ever-compatible) mode and
+  its two x/net/html fixups (test helpers in `htmlser`) survive only for
+  htmlser's own tests.
+- `Splice` is used only by XML selector writes, which keep their source
+  bytes (`TestXMLDocuments`). HTML writes store the serialized tree.
 - XML-family documents go through `xmldom`; the helpers here dispatch on
   `xmldom.IsXML`.
 - Any change to parsing or serialization needs:

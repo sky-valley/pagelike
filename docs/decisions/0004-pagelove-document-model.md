@@ -62,8 +62,9 @@ decides compatibility for real apps.
   escaping in 0006 (`TestStoredFormMatchesLive`).
 - Parsing became 2 to 4 times faster, so a 1.1 MB board reads in about
   13 ms.
-- Source splicing (`dom.Splice`, `schema/splice.go`) is no longer on any
-  HTML write path; removing it is a cleanup issue.
+- Source splicing is no longer on any HTML write path. The HTML-only
+  splicing and HTML5-model helpers were removed on 2026-11-29; `dom.Splice`
+  remains for XML selector writes, which keep their source (0003 §3).
 - Documents written by earlier pagelike versions keep their bytes until
   their next write.
 - Not probed, kept from the HTML5 tokenizer: CRLF handling, raw text in

@@ -259,12 +259,12 @@ func ensureWalkable(r *region) error {
 			r.text, r.root, r.spans = nr.text, nr.root, nr.spans
 		}
 	case r.xml:
-		text := string(dom.RenderStorage(r.root, nil))
+		text := string(dom.RenderStorage(r.root))
 		if root, sp, err := dom.ParseXMLWithSpans([]byte(text)); err == nil {
 			r.text, r.root, r.spans = text, root, sp
 		}
 	default:
-		text := string(dom.RenderStorage(r.root, dom.ImpliedFor(r.root, r.text)))
+		text := string(dom.RenderStorage(r.root))
 		if root, err := dom.Parse([]byte(text)); err == nil {
 			r.text, r.root, r.spans = text, root, dom.ComputeSpans(root, text)
 		}

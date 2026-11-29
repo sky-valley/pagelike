@@ -108,12 +108,12 @@ func (p *pass) run() error {
 	if p.kind == kindWhole {
 		if p.op.Method == "PUT" {
 			p.rewrite = true
-			p.doc = newSrcDoc(p.op.Path, p.ct, p.op.Body, p.after)
+			p.doc = newSrcDoc(p.op.Path, p.ct, p.after)
 		} else {
-			p.doc = newSrcDoc(p.op.Path, p.ct, nil, p.after)
+			p.doc = newSrcDoc(p.op.Path, p.ct, p.after)
 		}
 	} else {
-		p.doc = newSrcDoc(p.op.Path, p.ct, nil, p.after)
+		p.doc = newSrcDoc(p.op.Path, p.ct, p.after)
 		p.elems = affectedElements(w)
 	}
 	p.instances = p.reg.affectedInstances(p.after, p.elems)

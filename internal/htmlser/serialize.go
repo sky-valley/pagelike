@@ -36,11 +36,6 @@ type Options struct {
 	// makes their output lose one leading newline per parse/serialize cycle;
 	// use this for *storage* so repeated writes are lossless.
 	PreserveLeadingNewline bool
-	// OmitImplied suppresses the start and end tags of html/head/body
-	// elements that an HTML5 tree builder created implicitly. An implied
-	// element is omitted only while it still has no attributes; an implied,
-	// empty <head> disappears entirely. (PageLove's model implies none.)
-	OmitImplied map[*html.Node]bool
 	// PageLove writes PageLove's form (live observation LO-15): empty
 	// attributes bare ("<input disabled>"), text escaping only & < >
 	// (U+00A0 is written literally), and <noscript> content as markup.
@@ -155,13 +150,6 @@ func (s *serializer) element(n *html.Node) {
 		}
 		s.children(n)
 		s.str("</" + n.Data + ">")
-		return
-	}
-	if s.o.OmitImplied[n] && len(n.Attr) == 0 {
-		if n.Data == "head" && n.FirstChild == nil {
-			return
-		}
-		s.children(n)
 		return
 	}
 	s.str("<" + n.Data)

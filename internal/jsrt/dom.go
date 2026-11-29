@@ -1560,39 +1560,15 @@ func (d *domState) parseDocument(markup string) (any, error) {
 	if err := d.charge(int64(3 * len(markup))); err != nil {
 		return nil, err
 	}
-	doc, implied, err := dom.ParseDocumentPrefixedAsElements(markup)
+	// PageLove's tree holds what the markup wrote, with no implied html,
+	// head or body (R-JS-74; live 2026-09-29: parseFromString("<ul>…</ul>
+	// <p>…</p>") has the ul and the p as the document's children).
+	doc, err := dom.Parse([]byte(markup))
 	if err != nil {
 		return nil, domError("SyntaxError", err.Error())
 	}
-	unwrapImplied(doc, implied)
 	d.docs[doc] = &docInfo{}
 	return d.handle(doc), nil
-}
-
-// unwrapImplied replaces the html, head and body elements that the tree
-// builder created without a start tag in the source by their children, so a
-// parsed document holds what the markup wrote (R-JS-74; live 2026-09-29:
-// PageLove's parseFromString("<ul>…</ul><p>…</p>") has the ul and the p as
-// the document's children, and no head or body).
-func unwrapImplied(doc *html.Node, implied dom.Implied) {
-	var walk func(n *html.Node)
-	walk = func(n *html.Node) {
-		for c := n.FirstChild; c != nil; {
-			next := c.NextSibling
-			walk(c)
-			if implied[c] {
-				for g := c.FirstChild; g != nil; {
-					gn := g.NextSibling
-					c.RemoveChild(g)
-					n.InsertBefore(g, c)
-					g = gn
-				}
-				n.RemoveChild(c)
-			}
-			c = next
-		}
-	}
-	walk(doc)
 }
 
 func (d *domState) serialize(n *html.Node) string {
