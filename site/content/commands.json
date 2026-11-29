@@ -14,7 +14,7 @@
     {
       "name": "serve",
       "summary": "Start the HTTP server.",
-      "usage": "pagelike serve [--data DIR] [--listen ADDR] [--domain DOMAIN] [--trust-proxy] [--dev-insecure-auth] [--outbound-allow-private] [--outbound-allow LIST] [--js-workers N]",
+      "usage": "pagelike serve [--data DIR] [--listen ADDR] [--domain DOMAIN] [--trust-proxy] [--dev-insecure-auth] [--outbound-allow-private] [--outbound-allow LIST] [--js-workers N] [--frame-ancestors LIST]",
       "flags": [
         {"name": "--data", "type": "path", "default": "./data"},
         {"name": "--listen", "type": "addr", "default": "127.0.0.1:8787"},
@@ -24,7 +24,9 @@
          "note": "DEVELOPMENT ONLY; refuses to start on non-loopback addresses"},
         {"name": "--outbound-allow-private", "type": "bool", "default": false},
         {"name": "--outbound-allow", "type": "csv", "default": ""},
-        {"name": "--js-workers", "type": "int", "default": 0}
+        {"name": "--js-workers", "type": "int", "default": 0},
+        {"name": "--frame-ancestors", "type": "csv", "default": "",
+         "note": "default framing policy for sites without one; empty leaves pages frameable"}
       ]
     },
     {
@@ -35,7 +37,11 @@
           {"name": "--default-get", "type": "enum", "values": ["allow", "deny"], "default": "allow"}
         ]},
         {"name": "list"},
-        {"name": "delete", "args": ["NAME"]}
+        {"name": "delete", "args": ["NAME"]},
+        {"name": "set", "args": ["NAME"], "flags": [
+          {"name": "--frame-ancestors", "type": "csv",
+           "note": "self and http(s) origins, none (refuse every frame) or any (no policy); sent on every public-plane response"}
+        ]}
       ]
     },
     {

@@ -194,6 +194,11 @@ func (t *LocalTarget) Setup(ctx context.Context, c *Case) (*Env, error) {
 	if v, ok := c.Site.Settings["sse_buffer_events"].(int); ok {
 		settings.SSEBufferEvents = v
 	}
+	if v, ok := c.Site.Settings["frame_ancestors"].([]any); ok {
+		for _, x := range v {
+			settings.FrameAncestors = append(settings.FrameAncestors, fmt.Sprint(x))
+		}
+	}
 	// Outbound requests may reach the case's capture sink on loopback and
 	// nothing else private (docs/spec/reacting.md R-REACT-61, §14).
 	st.sink = NewSink()

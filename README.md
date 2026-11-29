@@ -221,6 +221,10 @@ directory.
   Users sign in at `/auth/login` and get an HttpOnly `__Host-` session cookie.
 - **OpenID Connect per site** (with PKCE): `pagelike identity set --site demo --issuer … --client-id …`.
 - **Embedding in iframes on other sites:** `pagelike identity set --site demo --cookies partitioned --embed-origins https://host.example`.
+- **Who may frame your pages:** pages are frameable by any site, as on
+  PageLove. `pagelike site set demo --frame-ancestors self,https://host.example`
+  (or `serve --frame-ancestors` as the instance default) sends
+  `Content-Security-Policy: frame-ancestors` on every page (a pagelike extension).
 - **Authoring keys** never act as an end-user identity and are never sent to browsers.
 - **Local testing only:** `serve --dev-insecure-auth` accepts an
   `X-Pagelike-Dev-User` header. It refuses to start on a non-loopback address.
