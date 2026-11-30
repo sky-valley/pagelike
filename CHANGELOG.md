@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.5.0 — 2026-11-30
+
+New:
+
+- `site set NAME --frame-ancestors LIST|none|any` (and `serve
+  --frame-ancestors` for the whole instance) sends a `frame-ancestors`
+  policy on every public-plane response. Pages stay frameable by default.
+- Participants' JPEG, PNG and WebP uploads are stored without EXIF, XMP,
+  IPTC or text metadata, often a phone's GPS position, and without being
+  re-encoded: pixels, ICC profiles and orientation are kept. Authored files
+  are untouched; `site set NAME --image-metadata keep` turns it off. A photo
+  too damaged to strip is refused (422).
+- A tutorial for server-side work with secrets: the request is an element
+  of the page, and a worker answers it in place
+  (`/build/requests-are-data/`).
+- The release acceptance suite runs in CI on every pull request.
+
+Compatibility (live PageLove, 2026-11-29, LO-16):
+
+- iframe, noembed, noframes and plaintext hold markup, not raw text.
+- Pages with a resource binding or a paginator are `Cache-Control: private`.
+- A paginated element keeps its text in place and the page's items follow it.
+- `json: n` puts one element per line for any n, 0 included, and a string
+  indent is a filter error. `json` with no argument stays compact.
+- `sort` returns a single value unchanged.
+- Legacy `GroupMembership` items stay ignored; the apps spec now agrees.
+
+Known limits: the acceptance scenario ACC-RC-6 still reads the 2026-09-28
+composite-uniqueness recipe and fails against the 2026-11-23 unique-group
+meaning (as on v0.4.1).
+
+Internal: the HTML source-splicing code left from the HTML5 model is gone.
+
 ## v0.4.1 — 2026-11-25
 
 Fixes:
