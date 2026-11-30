@@ -450,7 +450,7 @@ func identityKey(v any) string {
 		}
 		return fmt.Sprint("n:", f)
 	}
-	s, err := encodeJSON(v, 0)
+	s, err := encodeJSON(v, -1)
 	if err != nil {
 		return fmt.Sprintf("x:%p", &v)
 	}

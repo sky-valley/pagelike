@@ -18,8 +18,10 @@ import (
 // resourceBinding evaluates an r: selector against every stored document
 // of the site, in ascending path order, and then the Request Document; the
 // value is the list of all matches (R-COMP-31). Authorization never
-// filters what a binding reads (R-COMP-32).
+// filters what a binding reads (R-COMP-32). A page with a resource binding
+// is served private (live 2026-11-29, LO-16).
 func (c *composer) resourceBinding(name, src string) (sessel.Value, error) {
+	c.private = true
 	sel, err := c.compileSelector(src)
 	if err != nil {
 		return nil, compositionError("r:%s: %v", name, err)

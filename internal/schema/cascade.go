@@ -426,7 +426,7 @@ func (c *cascade) open(path string) (*cdoc, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &cdoc{path: path, src: newSrcDoc(path, sd.ContentType, sd.Body, root)}
+	d := &cdoc{path: path, src: newSrcDoc(path, sd.ContentType, root)}
 	c.docs[path] = d
 	c.view.over[path] = root
 	return d, nil

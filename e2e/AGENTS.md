@@ -8,7 +8,7 @@ with a fresh data directory, and writes a state file for each checkout.
 |---|---|---|
 | `tests/smoke.spec.mjs` | live updates across two sessions | nothing |
 | `tests/examples.spec.mjs` | the example experiences: ownership, uploads, iframe sign-in with partitioned cookies, remix, poll, board | nothing |
-| `tests/apps/*.spec.mjs` | release acceptance: real PageLove apps and the official client, unmodified (docs/spec/apps.md §7) | `research/upstream/` (`tools/research/clone_upstream.sh`); skipped without it |
+| `tests/apps/*.spec.mjs` | release acceptance: real PageLove apps and the official client, unmodified (docs/spec/apps.md §7) | `research/upstream/` (`tools/research/clone_upstream.sh`); skipped without it, or an error with `PAGELIKE_REQUIRE_UPSTREAM=1`. Scenarios built from the docs snapshot (`research/docs/2026-09-28/md`, not in the repository) skip without it, or fail with `PAGELIKE_REQUIRE_DOCS=1`. CI's `acceptance` workflow runs the suite with the upstream apps on every PR |
 | `tests/migration.spec.mjs` | a live PageLove app migrated into pagelike | `PAGELIKE_LIVE_E2E=1` plus a disposable host in `.secrets/pagelove.env`; **creates a poll on PageLove each run** |
 
 ## Rules

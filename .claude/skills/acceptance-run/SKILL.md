@@ -10,7 +10,10 @@ description: Run the release acceptance suite — real PageLove apps and the off
    To test newer upstream commits, update COMMITS.txt deliberately and say
    so in the results.
 2. **Run**
-   `cd e2e && npm ci && PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/acc.json npx playwright test tests/apps --reporter=json`.
+   `cd e2e && npm ci && PAGELIKE_REQUIRE_UPSTREAM=1 PAGELIKE_REQUIRE_DOCS=1 PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/acc.json npx playwright test tests/apps --reporter=json`.
+   - The two `REQUIRE` variables turn a missing checkout or docs snapshot
+     into failures instead of skips; a release run covers everything. CI's
+     `acceptance` workflow runs the same suite without the docs snapshot.
    - The live migration demo stays skipped unless the user asks
      (`PAGELIKE_LIVE_E2E=1`), because it writes to PageLove.
 3. **Update the results:**

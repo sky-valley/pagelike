@@ -1,0 +1,102 @@
+cases:
+  - id: protocol.framing.default-unrestricted
+    title: By default pages carry no frame-ancestors policy
+    area: protocol
+    feature: framing policy
+    evidence: inferred
+    source: "docs reference (snapshot 2026-11-23) name no framing header on pages; pagelike issue #4"
+    confidence: medium
+    requires: []
+    live: true
+    notes: "PageLove compatibility: any site may frame a page unless the operator sets a policy. Pending a live check (probe 2026-11-29)."
+    site:
+      settings:
+        default_get: allow
+      files:
+        - path: "${P}/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><h1>A</h1></body></html>
+    steps:
+      - name: a page
+        as: anonymous
+        request: {method: GET, path: "${P}/doc.html"}
+        expect: {status: 200, headers_absent: [Content-Security-Policy, X-Frame-Options]}
+      - name: a missing page
+        as: anonymous
+        request: {method: GET, path: "${P}/missing.html"}
+        expect: {status: 404, headers_absent: [Content-Security-Policy]}
+
+  - id: protocol.framing.site-policy
+    title: A site framing policy is sent on every public-plane response
+    area: protocol
+    feature: framing policy
+    evidence: inferred
+    source: "pagelike extension (issue #4)"
+    confidence: high
+    requires: []
+    live: false
+    notes: "pagelike extension. The sign-in page keeps its own, stricter policy (embed_origins; TestSignInKeepsItsFramePolicy)."
+    site:
+      settings:
+        default_get: allow
+        frame_ancestors: [self, "https://player.example"]
+      files:
+        - path: "${P}/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><h1>A</h1></body></html>
+    steps:
+      - name: a page
+        as: anonymous
+        request: {method: GET, path: "${P}/doc.html"}
+        expect:
+          status: 200
+          headers: {Content-Security-Policy: "frame-ancestors 'self' https://player.example"}
+      - name: a selector read
+        as: anonymous
+        request: {method: GET, path: "${P}/doc.html", headers: {Range: "selector=h1"}}
+        expect:
+          status: 206
+          headers: {Content-Security-Policy: "frame-ancestors 'self' https://player.example"}
+      - name: an error document
+        as: anonymous
+        request: {method: GET, path: "${P}/missing.html"}
+        expect:
+          status: 404
+          headers: {Content-Security-Policy: "frame-ancestors 'self' https://player.example"}
+      - name: a refused write
+        as: anonymous
+        request: {method: PUT, path: "${P}/doc.html", headers: {Range: "selector=h1"}, body: "<h1>B</h1>"}
+        expect:
+          status: [401, 403]
+          headers: {Content-Security-Policy: "frame-ancestors 'self' https://player.example"}
+      - name: the event stream
+        as: anonymous
+        request: {method: GET, path: "${P}/doc.html", headers: {Accept: "text/event-stream"}}
+        expect:
+          header_contains: {Content-Security-Policy: "frame-ancestors 'self' https://player.example"}
+
+  - id: protocol.framing.site-none
+    title: A site can refuse every frame
+    area: protocol
+    feature: framing policy
+    evidence: inferred
+    source: "pagelike extension (issue #4)"
+    confidence: high
+    requires: []
+    live: false
+    site:
+      settings:
+        default_get: allow
+        frame_ancestors: [none]
+      files:
+        - path: "${P}/doc.html"
+          body: "<p>x</p>"
+    steps:
+      - name: a page
+        as: anonymous
+        request: {method: GET, path: "${P}/doc.html"}
+        expect:
+          status: 200
+          headers: {Content-Security-Policy: "frame-ancestors 'none'"}

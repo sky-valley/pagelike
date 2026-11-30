@@ -36,11 +36,6 @@ type Options struct {
 	// makes their output lose one leading newline per parse/serialize cycle;
 	// use this for *storage* so repeated writes are lossless.
 	PreserveLeadingNewline bool
-	// OmitImplied suppresses the start and end tags of html/head/body
-	// elements that an HTML5 tree builder created implicitly. An implied
-	// element is omitted only while it still has no attributes; an implied,
-	// empty <head> disappears entirely. (PageLove's model implies none.)
-	OmitImplied map[*html.Node]bool
 	// PageLove writes PageLove's form (live observation LO-15): empty
 	// attributes bare ("<input disabled>"), text escaping only & < >
 	// (U+00A0 is written literally), and <noscript> content as markup.
@@ -114,7 +109,7 @@ func (s *serializer) node(n *html.Node) {
 		s.str("<!--" + n.Data + "-->")
 	case html.TextNode:
 		if s.o.PageLove {
-			if rawTextParent(n.Parent, false) {
+			if pageLoveRawText(n.Parent) {
 				s.str(n.Data)
 			} else {
 				s.str(escapePageLove(n.Data, false))
@@ -157,13 +152,6 @@ func (s *serializer) element(n *html.Node) {
 		s.str("</" + n.Data + ">")
 		return
 	}
-	if s.o.OmitImplied[n] && len(n.Attr) == 0 {
-		if n.Data == "head" && n.FirstChild == nil {
-			return
-		}
-		s.children(n)
-		return
-	}
 	s.str("<" + n.Data)
 	for _, a := range n.Attr {
 		s.str(" " + attrName(a) + `="` + escapeAttr(a.Val, !s.o.LegacyAttrEscaping) + `"`)
@@ -195,6 +183,19 @@ func attrName(a html.Attribute) string {
 	default: // xml, xlink
 		return a.Namespace + ":" + a.Key
 	}
+}
+
+// pageLoveRawText reports whether text in p is raw text in PageLove's model:
+// script, style and xmp only (LO-15, LO-16).
+func pageLoveRawText(p *html.Node) bool {
+	if p == nil || p.Type != html.ElementNode || p.Namespace != "" {
+		return false
+	}
+	switch p.Data {
+	case "style", "script", "xmp":
+		return true
+	}
+	return false
 }
 
 func rawTextParent(p *html.Node, scripting bool) bool {

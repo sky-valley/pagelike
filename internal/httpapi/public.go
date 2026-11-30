@@ -48,6 +48,9 @@ type Public struct {
 	DevAuth bool
 	// Intercept wraps core processing (reactions; intercept.go).
 	Intercept Interceptor
+	// FrameAncestors is the instance's default framing policy, used for
+	// sites that set none (site.Settings.FrameAncestors; framing.go).
+	FrameAncestors []string
 }
 
 // reqCtx carries per-request state.
@@ -69,6 +72,11 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	r = r.WithContext(hashgate.WithSite(budget.With(r.Context(), b), s))
 	w = &budgetWriter{ResponseWriter: w, b: b}
 	rc := &reqCtx{site: s, host: hostOnly(r.Host)}
+	if policy := FramePolicy(s.Settings().FrameAncestors, p.FrameAncestors); policy != "" {
+		// Every public-plane response; sign-in pages replace it with their
+		// own, stricter one (auth.go).
+		w.Header().Set("Content-Security-Policy", policy)
+	}
 	rc.principal = p.principal(w, r, s)
 	defer func() {
 		if v := recover(); v != nil {

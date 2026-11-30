@@ -47,7 +47,9 @@ forms it affects; `TestNoscriptAttributeCannotBreakOut` pins it.
   helpers (`dom.Splice`, `schema/splice.go`) are no longer on any HTML
   write path, and the HTML5-model helpers (`FixComments`, `FixAttrOrder`,
   `rewritePrefixed`) only back the html5ever-compatibility tests of
-  `htmlser`. Both are candidates for removal.
+  `htmlser`. Both are candidates for removal (done 2026-11-29: the HTML
+  paths are gone, `dom.Splice` stays for XML writes, and the two fixups
+  are test helpers in `htmlser`).
 - Documents stored by earlier pagelike versions keep their bytes until
   their next write, which stores them serialized.
 - Not probed, so kept from the HTML5 tokenizer:

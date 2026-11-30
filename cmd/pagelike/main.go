@@ -19,6 +19,7 @@ import (
 
 	"github.com/sky-valley/pagelike/internal/control"
 	_ "github.com/sky-valley/pagelike/internal/features"
+	"github.com/sky-valley/pagelike/internal/httpapi"
 	"github.com/sky-valley/pagelike/internal/jsglue"
 	"github.com/sky-valley/pagelike/internal/jsrt"
 	"github.com/sky-valley/pagelike/internal/reactions"
@@ -31,9 +32,10 @@ const usage = `pagelike — a PageLove-compatible document runtime
 
 Usage:
   pagelike serve   [--data DIR] [--listen ADDR] [--domain DOMAIN] [--trust-proxy] [--dev-insecure-auth]
-                   [--outbound-allow-private] [--outbound-allow LIST]
+                   [--outbound-allow-private] [--outbound-allow LIST] [--frame-ancestors self,https://a.example]
   pagelike host    [--data DIR] [--listen 127.0.0.1:8788] (managed hosting; see docs/hosting.md)
   pagelike site    create NAME [--default-get allow|deny] | list | delete NAME
+  pagelike site    set NAME [--frame-ancestors self,https://a.example | none | any] [--image-metadata strip|keep]
   pagelike key     create [--site NAME|*] [--label TEXT] [--ttl 720h] | list | revoke ID
 ` + identityUsage + `  pagelike export  --site NAME --out DIR
   pagelike import  --site NAME --in DIR [--create]
@@ -127,6 +129,7 @@ func cmdServe(args []string) error {
 	allowPrivate := fs.Bool("outbound-allow-private", false, "let reactions send outbound HTTP requests to private and loopback addresses")
 	allowOut := fs.String("outbound-allow", "", "comma-separated private destinations reactions may reach (host, ip, host:port, CIDR)")
 	jsWorkers := fs.Int("js-workers", 0, "server JavaScript worker processes (0 = one per CPU); started on first use")
+	frames := fs.String("frame-ancestors", "", `default framing policy for sites without one: comma-separated "self", "none" or origins (default: frameable, as PageLove)`)
 	fs.Parse(args)
 	jsglue.SetWorkers(*jsWorkers)
 	defer jsglue.Close()
@@ -151,7 +154,7 @@ func cmdServe(args []string) error {
 		return err
 	}
 	defer ctl.Close()
-	srv := server.New(server.Config{Domain: *domain, TrustProxy: *trust, DevAuth: *dev}, reg, ctl, log)
+	srv := server.New(server.Config{Domain: *domain, TrustProxy: *trust, DevAuth: *dev, FrameAncestors: splitList(*frames)}, reg, ctl, log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv.StartJanitor(ctx)
@@ -176,11 +179,13 @@ func openRegistry(data string) (*site.Registry, error) { return site.NewRegistry
 
 func cmdSite(args []string) error {
 	if len(args) < 1 {
-		return errors.New("site: expected create|list|delete")
+		return errors.New("site: expected create|list|delete|set")
 	}
 	fs := flag.NewFlagSet("site", flag.ExitOnError)
 	data := fs.String("data", defaultData(), "data directory")
 	dg := fs.String("default-get", "allow", "default-GET mode: allow|deny")
+	imageMeta := fs.String("image-metadata", "", "set: strip (default) or keep the metadata of images participants upload")
+	frames := fs.String("frame-ancestors", "", `set: framing policy for every page: comma-separated "self" and origins, "none" (no framing) or "any" (no policy)`)
 	sub := args[0]
 	fs.Parse(reorder(args[1:]))
 	reg, err := openRegistry(*data)
@@ -211,6 +216,35 @@ func cmdSite(args []string) error {
 			return errors.New("site delete NAME")
 		}
 		return reg.Delete(fs.Arg(0))
+	case "set":
+		if fs.NArg() != 1 || *frames == "" && *imageMeta == "" {
+			return errors.New("site set NAME [--frame-ancestors LIST|none|any] [--image-metadata strip|keep]")
+		}
+		if *imageMeta != "" && *imageMeta != "strip" && *imageMeta != "keep" {
+			return errors.New("site set: --image-metadata must be strip or keep")
+		}
+		var list []string
+		if *frames != "any" && *frames != "" {
+			list = splitList(*frames)
+			if httpapi.FramePolicy(list, nil) == "frame-ancestors 'none'" && *frames != "none" {
+				return fmt.Errorf("site set: --frame-ancestors %q names no valid source (self, none or http(s) origins)", *frames)
+			}
+		}
+		st, err := reg.Get(ctx, fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		return st.UpdateSettings(ctx, func(s *site.Settings) {
+			if *frames != "" {
+				s.FrameAncestors = list
+			}
+			switch *imageMeta {
+			case "strip":
+				s.ImageMetadata = ""
+			case "keep":
+				s.ImageMetadata = "keep"
+			}
+		})
 	default:
 		return fmt.Errorf("site: unknown subcommand %q", sub)
 	}
@@ -476,4 +510,15 @@ func buildVersion() string {
 		return bi.Main.Version
 	}
 	return "dev"
+}
+
+// splitList splits a comma-separated flag value, dropping empty items.
+func splitList(v string) []string {
+	var out []string
+	for _, a := range strings.Split(v, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }

@@ -1,7 +1,9 @@
 package dom_test
 
-// Code generated from harness/observations/live-2026-09-29-serialize (the
-// echo of each WebDAV PUT on live PageLove); do not edit by hand.
+// The echo of each WebDAV PUT on live PageLove, copied from
+// harness/observations/live-2026-09-29-serialize and
+// harness/observations/live-2026-11-29-probe-backlog (tokenizer edges);
+// do not edit the forms by hand.
 
 var liveStoredForms = []struct{ name, src, stored string }{
 	{"fragment-only", "  \n<p>hi</p>\n", "  \n<p>hi</p>\n"},
@@ -28,4 +30,9 @@ var liveStoredForms = []struct{ name, src, stored string }{
 	{"put doctype-ids", "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\"><p>x</p>", "<!DOCTYPE html><p>x</p>"},
 	{"put cdata-bogus", "<svg><![CDATA[a<b]]></svg><!foo><! -- x --></ x>", "<svg><!--[CDATA[a<b]]--></svg><!--foo--><!-- -- x ---->&lt;/ x&gt;"},
 	{"put two-roots", "<p>a</p><p>b</p>", "<p>a</p><p>b</p>"},
+	{"1129 crlf", "<!DOCTYPE html>\r\n<html><body>\r\n<p title=\"a\r\nb\">x\r\ny\rz</p>\r\n<pre>\r\nq</pre>\r\n<textarea>\r\nt</textarea>\r\n</body></html>\r\n", "<!DOCTYPE html>\r\n<html><body>\r\n<p title=\"a\r\nb\">x\r\ny\rz</p>\r\n<pre>\r\nq</pre>\r\n<textarea>\r\nt</textarea>\r\n</body></html>\r\n"},
+	{"1129 raw", "<html><body><iframe><b>i</b>&amp;</iframe><noembed><b>e</b>&amp;</noembed><noframes><b>f</b>&amp;</noframes><noscript><b>n</b></noscript><div id=after>d</div></body></html>", "<html><body><iframe><b>i</b>&amp;</iframe><noembed><b>e</b>&amp;</noembed><noframes><b>f</b>&amp;</noframes><noscript><b>n</b></noscript><div id=\"after\">d</div></body></html>"},
+	{"1129 plain", "<html><body><plaintext><b>p</b></plaintext><div id=after>d</div></body></html>", "<html><body><plaintext><b>p</b></plaintext><div id=\"after\">d</div></body></html>"},
+	{"1129 script", "<html><head><script src=a.js/><style/></head><body><p id=after>d</p><script/>var x = '<p id=inner>';</script></body></html>", "<html><head><script src=\"a.js/\"><style/></head><body><p id=after>d</p><script/>var x = '<p id=inner>';</script></head></html>"},
+	{"1129 cdata", "<html><body><svg><text><![CDATA[a<b>&amp;]]></text><style><![CDATA[x{}]]></style></svg><math><mi><![CDATA[m<n]]></mi></math><p><![CDATA[h<i>]]></p><div id=after>d</div></body></html>", "<html><body><svg><text><!--[CDATA[a<b-->&amp;]]&gt;</text><style><![CDATA[x{}]]></style></svg><math><mi><!--[CDATA[m<n]]--></mi></math><p><!--[CDATA[h<i-->]]&gt;</p><div id=\"after\">d</div></body></html>"},
 }

@@ -1,4 +1,4 @@
-package dom
+package htmlser_test
 
 import (
 	"slices"
@@ -29,11 +29,11 @@ func attrSig(tag string, attrs []html.Attribute) string {
 	return tag + "\x01" + strings.Join(parts, "\x01")
 }
 
-// FixAttrOrder restores source attribute order on formatting elements. It
+// fixAttrOrder restores source attribute order on formatting elements. It
 // re-tokenizes src and indexes each formatting start tag by its (sorted)
 // attribute set; elements whose attribute set was written in two different
 // orders in the same source take the first order seen.
-func FixAttrOrder(root *html.Node, src string) {
+func fixAttrOrder(root *html.Node, src string) {
 	orders := map[string][]html.Attribute{}
 	z := html.NewTokenizer(strings.NewReader(src))
 	for tt := z.Next(); tt != html.ErrorToken; tt = z.Next() {

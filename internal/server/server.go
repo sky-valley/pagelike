@@ -25,6 +25,9 @@ type Config struct {
 	Domain     string // base domain; sites are served at <site>.<Domain>
 	TrustProxy bool
 	DevAuth    bool
+	// FrameAncestors is the default framing policy for sites that set none
+	// (httpapi.FramePolicy); empty leaves pages frameable, as PageLove.
+	FrameAncestors []string
 }
 
 // Server is the pagelike HTTP server.
@@ -44,7 +47,7 @@ func New(cfg Config, sites *site.Registry, ctl *control.DB, log *slog.Logger) *S
 	eng := &engine.Engine{Domain: cfg.Domain}
 	s := &Server{
 		Cfg: cfg, Sites: sites, Control: ctl, Engine: eng, Log: log,
-		Public: &httpapi.Public{Engine: eng, Log: log, TrustProxy: cfg.TrustProxy, DevAuth: cfg.DevAuth},
+		Public: &httpapi.Public{Engine: eng, Log: log, TrustProxy: cfg.TrustProxy, DevAuth: cfg.DevAuth, FrameAncestors: cfg.FrameAncestors},
 		Dav:    &dav.Handler{Engine: eng, Control: ctl, Log: log},
 	}
 	for _, f := range extensions {

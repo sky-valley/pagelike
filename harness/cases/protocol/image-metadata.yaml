@@ -1,0 +1,114 @@
+cases:
+  - id: protocol.imagemeta.stripped-on-upload
+    title: Participants' photo uploads are stored without their metadata
+    area: protocol
+    feature: image metadata
+    evidence: inferred
+    source: "pagelike extension (issue #3): photos carry EXIF/XMP, often GPS; triggers cannot rewrite binary bodies"
+    confidence: high
+    requires: []
+    live: false
+    notes: "pagelike extension, on by default (site setting image_metadata: keep turns it off). PageLove stores upload bytes as sent."
+    site:
+      settings:
+        default_get: allow
+      rules:
+        - {actor: "*", resource: "${P}/uploads/*", method: [PUT], action: Allow}
+    steps:
+      - name: a JPEG with EXIF (GPS, orientation) and XMP
+        as: anonymous
+        request: {method: PUT, path: "${P}/uploads/me.jpg", headers: {Content-Type: image/jpeg}, body_file: testdata/photo-gps.jpg}
+        expect: {status: 201, body_not_contains: [GPS, SecretPhone, xmpmeta]}
+      - name: what is served has none of it
+        as: anonymous
+        request: {method: GET, path: "${P}/uploads/me.jpg"}
+        expect: {status: 200, headers: {Content-Type: image/jpeg}, body_not_contains: [GPS, SecretPhone, xmpmeta], body_contains: ["Exif"]}
+      - name: a PNG with a text chunk, declared as something else
+        as: anonymous
+        request: {method: PUT, path: "${P}/uploads/me.bin", headers: {Content-Type: application/octet-stream}, body_file: testdata/photo-text.png}
+        expect: {status: 201}
+      - name: the text chunk is gone
+        as: anonymous
+        request: {method: GET, path: "${P}/uploads/me.bin"}
+        expect: {status: 200, body_not_contains: [GPSPosition], body_contains: [IDAT]}
+      - name: a photo too damaged to strip is refused, not stored with its metadata
+        as: anonymous
+        request: {method: PUT, path: "${P}/uploads/cut.jpg", headers: {Content-Type: image/jpeg}, body_file: testdata/photo-cut.jpg}
+        expect: {status: 422, body_contains: [InvalidImage]}
+      - name: nothing was stored
+        as: anonymous
+        request: {method: GET, path: "${P}/uploads/cut.jpg"}
+        expect: {status: 404}
+
+  - id: protocol.imagemeta.stripped-on-upload.live
+    title: Live PageLove stores a participant's photo with its metadata
+    area: protocol
+    feature: image metadata
+    status: live-divergence
+    evidence: inferred
+    source: "pagelike issue #3 (triggers cannot rewrite binary bodies); pending probe 2026-11-29"
+    confidence: medium
+    requires: []
+    live: true
+    notes: "Measures a deliberate divergence (docs/decisions/0006, keep-documented-security): pagelike strips it (protocol.imagemeta.stripped-on-upload). Runs only against --target live."
+    site:
+      settings:
+        default_get: allow
+      rules:
+        - {actor: "*", resource: "${P}/uploads/*", method: [PUT], action: Allow}
+    steps:
+      - name: a JPEG with EXIF (GPS) and XMP
+        as: anonymous
+        request: {method: PUT, path: "${P}/uploads/me.jpg", headers: {Content-Type: image/jpeg}, body_file: testdata/photo-gps.jpg}
+        expect: {status: [200, 201]}
+      - name: is served as sent
+        as: anonymous
+        request: {method: GET, path: "${P}/uploads/me.jpg"}
+        expect: {status: 200, body_contains: [GPS, SecretPhone, xmpmeta]}
+
+  - id: protocol.imagemeta.authors-and-opt-out
+    title: Authored files and sites that keep metadata store the bytes as sent
+    area: protocol
+    feature: image metadata
+    evidence: inferred
+    source: "pagelike extension (issue #3)"
+    confidence: high
+    requires: []
+    live: false
+    site:
+      settings:
+        default_get: allow
+    steps:
+      - name: an author uploads a tagged photo over WebDAV
+        as: author
+        request: {method: PUT, path: "${P}/hero.jpg", headers: {Content-Type: image/jpeg}, body_file: testdata/photo-gps.jpg}
+        expect: {status: [201, 204]}
+      - name: it keeps its metadata
+        as: anonymous
+        request: {method: GET, path: "${P}/hero.jpg"}
+        expect: {status: 200, body_contains: [GPS, SecretPhone]}
+
+  - id: protocol.imagemeta.site-keeps
+    title: A site can keep participants' image metadata
+    area: protocol
+    feature: image metadata
+    evidence: inferred
+    source: "pagelike extension (issue #3)"
+    confidence: high
+    requires: []
+    live: false
+    site:
+      settings:
+        default_get: allow
+        image_metadata: keep
+      rules:
+        - {actor: "*", resource: "${P}/uploads/*", method: [PUT], action: Allow}
+    steps:
+      - name: a tagged photo
+        as: anonymous
+        request: {method: PUT, path: "${P}/uploads/me.jpg", headers: {Content-Type: image/jpeg}, body_file: testdata/photo-gps.jpg}
+        expect: {status: 201}
+      - name: is stored as sent
+        as: anonymous
+        request: {method: GET, path: "${P}/uploads/me.jpg"}
+        expect: {status: 200, body_contains: [GPS, SecretPhone]}

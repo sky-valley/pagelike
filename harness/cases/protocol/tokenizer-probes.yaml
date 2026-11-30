@@ -1,0 +1,33 @@
+# Tokenizer edge cases probed for issue #8 (LO-16; LO-15 covers the rest).
+# Each document is uploaded over WebDAV and read back on the public plane,
+# which serves the stored form. The stored forms are replayed byte for byte
+# in internal/dom (TestStoredFormMatchesLive); these steps assert structure.
+defaults:
+  area: protocol
+  evidence: live-observed
+  source: "harness/observations/live-2026-11-29-probe-backlog/protocol-tokenizer-probe-1129-edges.json (live 2026-11-29)"
+  confidence: high
+  requires: [webdav]
+cases:
+  - id: protocol.tokenizer.probe-1129.edges
+    title: "CRLF is kept; iframe, noembed, noframes and plaintext hold markup; <script/> opens raw text; CDATA in svg is a comment"
+    feature: HTML storage form
+    live: true
+    site:
+      settings: {default_get: allow}
+    steps:
+      - {name: put crlf, as: author, plane: dav, request: {method: PUT, path: "${P}/crlf.html", headers: {Content-Type: text/html}, body: "<!DOCTYPE html>\r\n<html><body>\r\n<p title=\"a\r\nb\">x\r\ny\rz</p>\r\n<pre>\r\nq</pre>\r\n<textarea>\r\nt</textarea>\r\n</body></html>\r\n"}, expect: {status: [200, 201, 204]}}
+      - {name: CR and CRLF are kept as written, as: anonymous, request: {method: GET, path: "${P}/crlf.html"}, expect: {status: 200, body_contains: ["<p title=\"a\r\nb\">x\r\ny\rz</p>\r\n<pre>\r\nq</pre>"]}}
+      - {name: put rawtext, as: author, plane: dav, request: {method: PUT, path: "${P}/raw.html", headers: {Content-Type: text/html}, body: "<html><body><iframe><b>i</b>&amp;</iframe><noembed><b>e</b>&amp;</noembed><noframes><b>f</b>&amp;</noframes><noscript><b>n</b></noscript><div id=after>d</div></body></html>"}, expect: {status: [200, 201, 204]}}
+      - {name: get rawtext, as: anonymous, request: {method: GET, path: "${P}/raw.html"}, expect: {status: 200}}
+      - {name: iframe holds markup, as: anonymous, request: {method: GET, path: "${P}/raw.html", headers: {Range: "selector=iframe b"}}, expect: {status: 206, body: "<b>i</b>"}}
+      - {name: noembed and noframes hold markup, as: anonymous, request: {method: GET, path: "${P}/raw.html", headers: {Range: "selector=noframes b"}}, expect: {status: 206, body: "<b>f</b>"}}
+      - {name: put plaintext, as: author, plane: dav, request: {method: PUT, path: "${P}/plain.html", headers: {Content-Type: text/html}, body: "<html><body><plaintext><b>p</b></plaintext><div id=after>d</div></body></html>"}, expect: {status: [200, 201, 204]}}
+      - {name: get plaintext, as: anonymous, request: {method: GET, path: "${P}/plain.html"}, expect: {status: 200}}
+      - {name: plaintext ends at its end tag, as: anonymous, request: {method: GET, path: "${P}/plain.html", headers: {Range: "selector=#after"}}, expect: {status: 206, body: '<div id="after">d</div>'}}
+      - {name: put script self-closing, as: author, plane: dav, request: {method: PUT, path: "${P}/script.html", headers: {Content-Type: text/html}, body: "<html><head><script src=a.js/><style/></head><body><p id=after>d</p><script/>var x = '<p id=inner>';</script></body></html>"}, expect: {status: [200, 201, 204]}}
+      - {name: get script self-closing, as: anonymous, request: {method: GET, path: "${P}/script.html"}, expect: {status: 200}}
+      - {name: "<script/> is not empty: raw text to </script>", as: anonymous, request: {method: GET, path: "${P}/script.html", headers: {Range: "selector=#after"}}, expect: {status: 416}}
+      - {name: put cdata, as: author, plane: dav, request: {method: PUT, path: "${P}/cdata.html", headers: {Content-Type: text/html}, body: "<html><body><svg><text><![CDATA[a<b>&amp;]]></text><style><![CDATA[x{}]]></style></svg><math><mi><![CDATA[m<n]]></mi></math><p><![CDATA[h<i>]]></p><div id=after>d</div></body></html>"}, expect: {status: [200, 201, 204]}}
+      - {name: get cdata, as: anonymous, request: {method: GET, path: "${P}/cdata.html"}, expect: {status: 200}}
+      - {name: CDATA in svg is a comment, as: anonymous, request: {method: GET, path: "${P}/cdata.html", headers: {Range: "selector=svg text"}}, expect: {status: 206, body: "<text><!--[CDATA[a<b-->&amp;]]&gt;</text>"}}

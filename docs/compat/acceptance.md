@@ -24,13 +24,19 @@ Changes made to apps are recorded in `docs/compat/app-changes.md`.
   deviations. The additional managed-host tests cover second-browser identity
   restoration without a contribution, session revocation, forged parent replies,
   concurrent calls and quiet timeouts; these are pagelike-native contracts.
+- Release run on 2026-11-29 at 90ea3bc (Apple M1 Pro, upstream checkouts at
+  `research/COMMITS.txt`, docs snapshot 2026-09-28, `PAGELIKE_REQUIRE_UPSTREAM=1
+  PAGELIKE_REQUIRE_DOCS=1`): 75 passed, 1 failed (ACC-RC-6, an out-of-date
+  scenario; see its row), 0 skipped. `scripts/check.sh` afterwards: all Go
+  checks, then 83 browser tests passed, ACC-RC-6 failed and the three live
+  migration tests were skipped.
 
 ## Summary
 
 | Tier | Scenarios | Pass | Fail | Not run |
 |---|---|---|---|---|
 | A — release-blocking core | 34 | 34 | 0 | 0 |
-| B — release-blocking full | 36 (+ the §8.1 upstream run) | 36 (+ §8.1: 3/3); ACC-AT-4b with a recorded deviation | 0 | 0 |
+| B — release-blocking full | 36 (+ the §8.1 upstream run) | 35 (+ §8.1: 3/3) | 1 (ACC-RC-6) | 0 |
 | C — extended | 7 | 4 | 0 | 3 (ACC-SH-7, ACC-UP-4, ACC-UP-5) |
 
 Counting: tier A = ACC-00, FA-1..4, PO-1..7, KB-1..12, DM-1..6, BJ-1,
@@ -74,13 +80,13 @@ once), UP-1..3; tier C = KB-13, KB-14, AT-8, SH-7, UP-4, UP-5 and RC-4
 | ACC-KB-10 | A | pass | The `pagehide` keepalive DELETE is not reported to the automation layer; verified by the stored document losing `#V-u-bob` and A dropping B's face |
 | ACC-KB-11 | A | pass | |
 | ACC-KB-12 | A | pass | The app's own `checkVersion()` invoked instead of waiting 60 s |
-| ACC-KB-13 | C | pass | ~1.1 MB board (400 cards, 60 activity entries). On the LO-15 document model (built from tokens): whole-document GET p95 23.7 ms (≤ 50), selector write p95 69.6 ms, MOVE p95 44.4 ms (both ≤ 150) in the kanban suite. Server side: `BenchmarkComposeKanbanBoard` 12.7 ms, `BenchmarkSelectorPutKanbanBoard` 41 ms (were ~46 and ~90 ms on the HTML5 tree). The test still reports the numbers and declares `test.fail` if a budget is missed |
+| ACC-KB-13 | C | pass | ~1.1 MB board (400 cards, 60 activity entries). On the LO-15 document model (built from tokens): whole-document GET p95 23.7 ms (≤ 50), selector write p95 69.6 ms, MOVE p95 44.4 ms (both ≤ 150) in the kanban suite. Server side: `BenchmarkComposeKanbanBoard` 12.7 ms, `BenchmarkSelectorPutKanbanBoard` 41 ms (were ~46 and ~90 ms on the HTML5 tree). The test still reports the numbers and declares `test.fail` if a budget is missed. 2026-11-29 at 90ea3bc: in the apps-only release run (all app files in parallel) whole-document GET p95 was 67.4 ms, over the 50 ms budget (selector write 70.2, MOVE 74.4). Kanban alone: GET p95 20.2 and 26.7 ms; in the full `scripts/check.sh` run 18.5 ms (write 71.0, MOVE 46.3): within budget except under parallel load |
 | ACC-KB-14 | C | pass | Local accounts. `#whoami-server` is `alice\|Alice\|alice@example.com\|\|alice@example.com users `: the role list follows R-PERM-74 ([verified email] + groups + `users`), not §7.5's empty list. Rules needed an extra asset read rule (app-changes.md) |
 | ACC-AT-1 | B | pass | |
 | ACC-AT-2 | B | pass | `<table id="all-roles-data" hidden>` directly followed by `<tbody id="roles-body">`; broken `xmlns:example co=…` attribute handled |
 | ACC-AT-3 | B | pass | 1 MB PDF stored byte-for-byte as `application/pdf`; anonymous CV read 401 |
 | ACC-AT-4 | B | pass | Anonymous 401 with login link; admin1 200 and CV 200; bob 403 |
-| ACC-AT-4b | B | pass (deviation) | Per-email rules removed: admin3 still 200 through the `admins` Group. Group removed too: **403**, because pagelike ignores `GroupMembership` items by design (permissions R-PERM-7/R-PERM-61, contradiction C7, fail closed) whereas §7.6 expects 200. The ATS itself does not depend on it |
+| ACC-AT-4b | B | pass | Per-email rules removed: admin3 still 200 through the `admins` Group. Group removed too: 403, because `GroupMembership` items are ignored (permissions R-PERM-7/R-PERM-61, C7; apps C-10, reconciled 2026-11-29, LO-16). The ATS itself does not depend on it |
 | ACC-AT-5 | B | pass | Stage PUT → 206 with the new row; activity and interview POSTs answer the row; DELETE 2xx; no stray "null" |
 | ACC-AT-6 | B | pass | (a) 422 (b) 401 (c) 401 (d) 401; document unchanged |
 | ACC-AT-7 | B | pass | |
@@ -112,7 +118,7 @@ once), UP-1..3; tier C = KB-13, KB-14, AT-8, SH-7, UP-4, UP-5 and RC-4
 | ACC-RC-3 | B | pass | Unverified e-mail never matches; membership swap flips the next requests |
 | ACC-RC-4 | C | pass | Dispatched after the response; retry 3 → 4 attempts with growing gaps |
 | ACC-RC-5 | B | pass | |
-| ACC-RC-6 | B | pass | Composite uniqueness works (W-19) |
+| ACC-RC-6 | B | fail | Scenario out of date, not a pagelike regression (fails identically on v0.4.1). The test reads the 2026-09-28 recipe, where a `unique` group is a composite key (alice/acme then alice/globex both succeed). The 2026-11-23 docs redefine a group as one shared set of values across its member properties, and pagelike follows them (R-MOD-31, 1127113), so alice/globex is refused with 422 "value already exists in group 'membership-pair'". The scenario needs to move to the 2026-11-23 recipe (hostnames and aliases). Release run of 2026-11-29 at 90ea3bc |
 | ACC-RC-9 | B | pass | Wedge shown with a whole-document write (a selector write names its element, R-REACT-69) |
 | ACC-UP-1 | B | pass | beta-js's jsdom + `sse.mjs` set-up fed by a real pagelike stream; POST, PUT, DELETE, MOVE applied; DOM equals the stored element |
 | ACC-UP-2 | B | pass | Service Worker script served as JavaScript; every assertion of `test.html` passes |
@@ -140,7 +146,7 @@ once), UP-1..3; tier C = KB-13, KB-14, AT-8, SH-7, UP-4, UP-5 and RC-4
 | W-15 | SH-1 | `!= blank` emoji fallback |
 | W-16 | SH-1, SH-4 | No shopper page is challenged; admin links from Liquid |
 | W-17 | SH-2, SH-3 | Read-modify-write PUT of `#basket` |
-| W-19 | RC-6 | Composite uniqueness enforced |
+| W-19 | RC-6 | Group uniqueness enforced as one shared value set (2026-11-23 docs); the RC-6 scenario still encodes the 2026-09-28 composite-key reading |
 | W-20 | DM-2 | Client-side waitlist promotion PUT |
 | W-21 | BL-*, PO-1 | Liquid composition |
 | W-22, W-23 | DM-4 | Same-value claim is not a transition; the Claim unique key refuses the second claimant; entry rule present |
@@ -167,9 +173,6 @@ and teardown waits for the server to exit.
 - **ACC-KB-13 budgets** (tier C): met since the LO-15 document model (see
   the table). Every request still parses the whole stored document; a
   parsed-document cache per version would add headroom for larger boards.
-- **ACC-AT-4b GroupMembership-only**: pagelike follows the permissions area's
-  fail-closed decision (C7); apps.md C-10 wants the legacy table honoured.
-  One of the two specs needs reconciling.
 - **ACC-KB-14 role list** and **ACC-AT-9 part shape** follow the owning areas
   (R-PERM-74, R-PERM-63) where §7 is written differently.
 - Client/app issues found (not pagelike): beta-js drops `<td>`/`<tr>` bodies

@@ -36,22 +36,6 @@ func ParseXML(markup []byte) (*Node, error) {
 	return xmldom.Parse(markup, xmldom.Options{})
 }
 
-// Implied marks elements a tree builder created without a start tag in the
-// source. PageLove's model creates none, so it is always empty; it remains
-// for the serializer option that omits such elements.
-type Implied map[*Node]bool
-
-// ParseDocument parses an HTML document (BuildTree); the Implied result is
-// always empty.
-func ParseDocument(src string) (*Node, Implied, error) {
-	doc, _ := BuildTree(src)
-	return doc, Implied{}, nil
-}
-
-// ImpliedFor is kept for callers of the former HTML5 model; PageLove's
-// model implies no elements, so it is always empty.
-func ImpliedFor(doc *Node, src string) Implied { return Implied{} }
-
 // pageLove is the HTML serialization used for responses and storage alike.
 var pageLove = htmlser.Options{PageLove: true}
 
@@ -70,7 +54,7 @@ func Render(n *Node) []byte {
 // RenderStorage serializes a document for storage. PageLove stores every
 // HTML write in its serialized form (LO-15), which parsing reproduces
 // exactly, so the stored bytes are a fixed point.
-func RenderStorage(doc *Node, _ Implied) []byte { return Render(doc) }
+func RenderStorage(doc *Node) []byte { return Render(doc) }
 
 // StorageHTML serializes one node as it is stored (the same as OuterHTML).
 func StorageHTML(n *Node) string { return OuterHTML(n) }
@@ -180,10 +164,6 @@ func parseHTMLFragment(markup string, context *Node) ([]*Node, error) {
 	}
 	return nodes, nil
 }
-
-// DropEmptyImplied is kept for callers of the former HTML5 model, whose
-// fragment parser synthesized head and body; PageLove's model does not.
-func DropEmptyImplied(nodes []*Node, markup string) []*Node { return nodes }
 
 // Elements filters nodes down to element nodes.
 func Elements(nodes []*Node) []*Node {

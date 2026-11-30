@@ -173,6 +173,9 @@ weaken a documented protection:
 
   PageLove stores them unchecked, which leaves the shop's closed Order shape
   unable to keep a `<script>` out of orders its worker writes.
+- JPEG, PNG and WebP images participants upload lose their EXIF, XMP, IPTC
+  and text metadata before they are stored (`protocol.imagemeta.*`); a site
+  can keep them (`image_metadata: keep`). PageLove stores uploads as sent.
 - A runtime error in a trigger's `when` gate fails the request. PageLove
   treats it as false, so the gate fails open. This is recorded in
   `reacting.md`, measured by a probe step.
@@ -199,23 +202,13 @@ give incorrect results:
 
 ## Known gaps and limits
 
-- **Not probed, kept from the HTML5 tokenizer:**
-  - CRLF handling in stored HTML;
-  - raw-text status of iframe, noembed, noframes and plaintext;
-  - `<script/>`.
 - **Acceptance scenarios not run:**
   - ACC-SH-7: needs TLS, the payment worker and a Stripe stub;
   - ACC-UP-4: needs HTTPS on port 443;
   - ACC-UP-5: needs a GitHub Actions environment.
-- **ACC-AT-4b:** the permissions spec ignores the legacy `GroupMembership`
-  table (fail closed), and the apps spec expects it honoured. One of the two
-  specs needs changing.
-- **Not reconciled** (details in `decisions-2026-09-29/composing-liquid.md`):
-  - `Cache-Control` on paginated and binding pages is private on PageLove;
-    pagelike sends `public, max-age=5`;
-  - `json` filter edge cases;
-  - `where`/`sort` on a single item;
-  - whitespace placement inside paginated elements.
+- **Kept on purpose, measured by `.live` cases** (LO-16): `json` without an
+  indent stays compact, `where` filters a single value as `[value]`, and
+  `concat` onto one keeps it.
 - **Open question:** long JavaScript method results. A string of about 700
   characters failed to marshal on PageLove; it was not pursued.
 - **Parsing cost:** every request parses the whole stored document. A 1.1 MB

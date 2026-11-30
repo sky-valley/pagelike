@@ -11,6 +11,7 @@ import (
 
 	"github.com/sky-valley/pagelike/internal/dom"
 	"github.com/sky-valley/pagelike/internal/errdoc"
+	"github.com/sky-valley/pagelike/internal/imagemeta"
 	"github.com/sky-valley/pagelike/internal/site"
 	"github.com/sky-valley/pagelike/internal/sse"
 	"github.com/sky-valley/pagelike/internal/store"
@@ -175,6 +176,14 @@ func (e *Engine) saveWhole(ctx context.Context, w *WriteCtx, method string) (*Re
 		nd.Body = op.Body
 		w.After, _ = site.ParseMarkup(ct, op.Body)
 	} else {
+		if op.Plane == Public && w.Site.Settings().ImageMetadata != "keep" {
+			// Participants' photos lose their metadata (pagelike extension).
+			stripped, _, err := imagemeta.Strip(op.Body)
+			if err != nil {
+				return nil, errdoc.New(http.StatusUnprocessableEntity, "InvalidImage", "The image could not be read, so its metadata could not be removed.")
+			}
+			op.Body = stripped
+		}
 		sha, size, err := w.Site.Store.WriteBlob(bytes.NewReader(op.Body))
 		if err != nil {
 			return nil, err
@@ -259,12 +268,6 @@ func (e *Engine) putSelector(ctx context.Context, w *WriteCtx) (*Result, error) 
 		nodes, err = dom.ParseFragment(string(op.Body), parent)
 		if err != nil {
 			return nil, errdoc.New(http.StatusBadRequest, "BadBody", "cannot parse body: %v", err)
-		}
-		if parent.Parent != nil && parent.Parent.Type == html.DocumentNode {
-			// In the root element's context the parser always yields a head
-			// and a body; replacing <body> must not add an empty implied
-			// <head> next to the existing one (decision 0003 §1).
-			nodes = dom.DropEmptyImplied(nodes, string(op.Body))
 		}
 		fallback := containerOf(w, after, target.Parent)
 		dom.Replace(tgt, nodes)
@@ -399,9 +402,8 @@ func parseInsertion(body string, parent *html.Node) ([]*html.Node, error) {
 		return nil, err
 	}
 	if parent.Parent != nil && parent.Parent.Type == html.DocumentNode {
-		// Children of the root element: the parser synthesizes head/body
-		// and moves whitespace around, so keep just what the markup names.
-		return dom.DropEmptyImplied(nodes, body), nil
+		// Children of the root element keep every node, whitespace included.
+		return nodes, nil
 	}
 	trimmed := dom.TrimHTMLSpace(body)
 	if trimmed == "" {
@@ -553,14 +555,12 @@ func (e *Engine) postCreate(ctx context.Context, w *WriteCtx) (*Result, error) {
 	return nil, errdoc.New(http.StatusNotImplemented, "NotImplemented", "POST without a selector range (resource creation) is not implemented for %s", op.Path)
 }
 
-// store persists the result of a selector write. PageLove serves the bytes
-// it stored (live observation LO-1), so rather than re-serializing the whole
-// document, the change is spliced into the stored source: each candidate is
-// a set of edits anchored to elements of w.Before, tried in order, and the
-// first whose re-parse equals the DOM-mutation result (after) is kept, so
-// every untouched byte survives verbatim. When correlation with the source
-// is not clean or no candidate verifies, the document is re-serialized
-// (htmlser, lossless storage variant; decision 0003 §6).
+// store persists the result of a selector write. PageLove stores every HTML
+// write in its serialized form (LO-15). XML documents keep their source:
+// each candidate is a set of edits anchored to elements of w.Before, tried
+// in order, and the first whose re-parse equals the DOM-mutation result
+// (after) is kept, so every untouched byte survives verbatim; when none
+// verifies, the document is re-serialized (decision 0003 §3 and §6).
 func (e *Engine) store(w *WriteCtx, after *html.Node, cands ...[]dom.Edit) (*store.Document, error) {
 	nd := &store.Document{Path: w.Op.Path, ContentType: w.Doc.ContentType, Body: e.editSource(w, after, cands)}
 	return e.put(w, nd)
@@ -568,9 +568,8 @@ func (e *Engine) store(w *WriteCtx, after *html.Node, cands ...[]dom.Edit) (*sto
 
 func (e *Engine) editSource(w *WriteCtx, after *html.Node, cands [][]dom.Edit) []byte {
 	src, ct := w.Doc.Body, w.Doc.ContentType
-	want := dom.RenderStorage(after, nil)
+	want := dom.RenderStorage(after)
 	if !site.IsXML(ct) {
-		// PageLove stores every HTML write in its serialized form (LO-15).
 		return want
 	}
 	for _, edits := range cands {
@@ -582,14 +581,11 @@ func (e *Engine) editSource(w *WriteCtx, after *html.Node, cands [][]dom.Edit) [
 			continue
 		}
 		got, err := site.ParseMarkup(ct, out)
-		if err == nil && bytes.Equal(dom.RenderStorage(got, nil), want) {
+		if err == nil && bytes.Equal(dom.RenderStorage(got), want) {
 			return out
 		}
 	}
-	if site.IsXML(ct) {
-		return want
-	}
-	return dom.RenderStorage(after, dom.ImpliedFor(after, string(src)))
+	return want
 }
 
 // sourceSpans correlates w.Before with the stored source it was parsed from.
@@ -641,7 +637,7 @@ func storedForm(ct string, body []byte) []byte {
 	if err != nil {
 		return body
 	}
-	return dom.RenderStorage(doc, nil)
+	return dom.RenderStorage(doc)
 }
 
 // container pairs an element of w.Before with its counterpart in the tree

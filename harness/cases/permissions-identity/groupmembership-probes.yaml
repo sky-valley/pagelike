@@ -1,0 +1,62 @@
+# Issue #9 (ACC-AT-4b, contradiction C7): does live PageLove still honour the
+# legacy GroupMembership table? A disposable host has no identity provider,
+# so these use the wildcard member with a Group as the control. Live, neither
+# grants an anonymous write (LO-16), so the answer stays open and pagelike
+# keeps failing closed (authz.group.groupmembership-legacy-ignored).
+defaults:
+  area: permissions-identity
+  evidence: live-observed
+  source: "harness/observations/live-2026-11-29-probe-backlog (live 2026-11-29, LO-16)"
+  confidence: medium
+  requires: []
+cases:
+  - id: authz.probe-1129.group-wildcard-control
+    title: "A Group whose member is * does not grant its rules to anonymous requests"
+    feature: legacy GroupMembership
+    live: true
+    site:
+      files:
+        - path: "${P}/doc.html"
+          body: '<!DOCTYPE html><html><body><h1>T</h1></body></html>'
+        - path: "${P}/groups.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><div itemscope itemtype="https://pagelove.org/Group">
+              <meta itemprop="name" content="probers-g"><meta itemprop="member" content="*">
+            </div></body></html>
+        - path: "${P}/rules.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+              <meta itemprop="actor" content="probers-g"><meta itemprop="resource" content="${P}/doc.html">
+              <meta itemprop="method" content="PUT"><meta itemprop="action" content="Allow">
+            </div></body></html>
+    steps:
+      - {name: write through the Group, as: anonymous, request: {method: PUT, path: "${P}/doc.html", headers: {Range: "selector=h1", Content-Type: text/html}, body: "<h1>W</h1>"}, expect: {status: 401}}
+
+  - id: authz.probe-1129.groupmembership-wildcard
+    title: "A GroupMembership row whose actor is * does not grant its group's rules to anonymous requests"
+    feature: legacy GroupMembership
+    live: true
+    site:
+      files:
+        - path: "${P}/doc.html"
+          body: '<!DOCTYPE html><html><body><h1>T</h1></body></html>'
+        - path: "${P}/groups.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><table><tbody>
+              <tr itemscope itemtype="https://pagelove.org/GroupMembership">
+                <td itemprop="actor">*</td>
+                <td><ul><li itemprop="group">probers-m</li></ul></td>
+              </tr>
+            </tbody></table></body></html>
+        - path: "${P}/rules.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+              <meta itemprop="actor" content="probers-m"><meta itemprop="resource" content="${P}/doc.html">
+              <meta itemprop="method" content="PUT"><meta itemprop="action" content="Allow">
+            </div></body></html>
+    steps:
+      - {name: write through GroupMembership, as: anonymous, request: {method: PUT, path: "${P}/doc.html", headers: {Range: "selector=h1", Content-Type: text/html}, body: "<h1>W</h1>"}, expect: {status: 401}}

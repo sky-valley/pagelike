@@ -895,6 +895,14 @@ SHOULD exist with Shopify semantics: `base64_encode`, `base64_decode`,
   - a range → its elements
   - anything else → `[value]`
 
+  **Live 2026-11-29 (LO-16):** `sort` and `sort_natural` return a single
+  value (string, hash, item) unchanged, not `[value]`; pagelike follows. Live
+  PageLove also returns a single value unchanged from `where`, whatever the
+  condition, and `concat` onto one returns only the argument. pagelike keeps
+  `[value]` for those (keep-standard: the first ignores its condition and the
+  second drops its input); `liquid.probe-1129.json-and-single-items.live`
+  measures it.
+
   The exceptions are `first`, `last`, `size` and `slice`, which act on the
   characters of a string.
 - Evidence: documented (string coercion; `push`'s coercion, [F-ARR]),
@@ -1350,6 +1358,13 @@ templates "deterministic" anyway (C-5).
   literal).
 - nil → `null`. Integral floats are written as `100.0` (low).
 - Hashes keep insertion order.
+- **Live 2026-09-29 and 2026-11-29 (LO-16):** any indent argument, `0`
+  included, puts one element per line (`json: 0` gives `[\n"x",\n"y"\n]`),
+  and an indent that is not an integer (`json: "2"`) is a filter error
+  ("json() indent argument must be an integer"); pagelike follows. Without an
+  argument live PageLove answers with that same error; pagelike keeps the
+  documented compact output (keep-standard: the docs' own `{{ request | json }}`
+  example would fail), measured by `liquid.probe-1129.json-and-single-items.live`.
 - An item becomes an object: `@id`, `@type`, then its properties in
   first-occurrence document order, with values as in R-LIQ-52 (low).
 - Docs examples: `{{ request | json }}` (compact); `{{ request | json: 2 }}`

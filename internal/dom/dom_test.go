@@ -206,37 +206,16 @@ func TestPrefixedElements(t *testing.T) {
 	}
 }
 
-// The fixups exist because of x/net/html behaviours that differ from
-// html5ever. These tests fail once upstream changes, so the fixups can be
-// reviewed (and reported upstream) rather than silently kept.
-func TestFixupsStillNeeded(t *testing.T) {
+// BuildTree keeps comment text and attribute order as written, which
+// x/net/html's tree builder does not (see htmlser's fixups).
+func TestBuildTreeKeepsCommentsAndAttrOrder(t *testing.T) {
 	const src = `<p><!-- a &amp; b --><a itemprop="url" href="/x">x</a></p>`
-	plain, err := html.Parse(strings.NewReader(src))
+	doc, err := Parse([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var comment, a *html.Node
-	Walk(plain, func(n *html.Node) bool {
-		switch {
-		case n.Type == html.CommentNode:
-			comment = n
-		case n.Type == html.ElementNode && n.Data == "a":
-			a = n
-		}
-		return true
-	})
-	if comment.Data != " a & b " {
-		t.Errorf("x/net/html no longer unescapes comment text (%q): FixComments may be unnecessary", comment.Data)
-	}
-	if a.Attr[0].Key != "href" {
-		t.Errorf("x/net/html no longer sorts formatting-element attributes (%v): FixAttrOrder may be unnecessary", a.Attr)
-	}
-	fixed, err := Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := OuterHTML(DocumentElement(fixed)); got != `<p><!-- a &amp; b --><a itemprop="url" href="/x">x</a></p>` {
-		t.Errorf("fixups not applied: %s", got)
+	if got := OuterHTML(DocumentElement(doc)); got != src {
+		t.Errorf("got %s", got)
 	}
 }
 
@@ -245,7 +224,7 @@ func TestRenderDispatch(t *testing.T) {
 	if got := string(Render(h)); got != "<!DOCTYPE html><p>a<br>b</p><pre>\n\nx</pre>" {
 		t.Errorf("HTML render: %q", got)
 	}
-	if got := string(RenderStorage(h, ImpliedFor(h, "<!DOCTYPE html><p>a<br/>b</p>"))); got != "<!DOCTYPE html><p>a<br>b</p><pre>\n\nx</pre>" {
+	if got := string(RenderStorage(h)); got != "<!DOCTYPE html><p>a<br>b</p><pre>\n\nx</pre>" {
 		t.Errorf("HTML storage render: %q", got)
 	}
 	x, err := ParseXML([]byte(`<?xml version="1.0"?><feed xmlns="urn:a"><e><![CDATA[<b>]]></e><empty></empty></feed>`))
@@ -379,9 +358,9 @@ func TestCorpusRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
-		st := RenderStorage(doc, nil)
+		st := RenderStorage(doc)
 		d2, _ := Parse(st)
-		if again := RenderStorage(d2, nil); string(again) != string(st) {
+		if again := RenderStorage(d2); string(again) != string(st) {
 			t.Errorf("%s: storage serialization is not a fixed point", f)
 		}
 	}

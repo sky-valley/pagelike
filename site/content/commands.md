@@ -19,7 +19,7 @@ prose. Coverage is kept in sync by the build step (`cmd/site`).
 pagelike serve [--data DIR] [--listen ADDR] [--domain DOMAIN]
                [--trust-proxy] [--dev-insecure-auth]
                [--outbound-allow-private] [--outbound-allow LIST]
-               [--js-workers N]
+               [--js-workers N] [--frame-ancestors LIST]
 ```
 
 | Flag | Type | Default | Meaning |
@@ -32,6 +32,7 @@ pagelike serve [--data DIR] [--listen ADDR] [--domain DOMAIN]
 | `--outbound-allow-private` | bool | false | allow reactions to send HTTP to private/loopback destinations |
 | `--outbound-allow` | csv | "" | comma-separated private destinations reactions may reach (host, ip, host:port, CIDR) |
 | `--js-workers` | int | 0 (one per CPU) | server JavaScript worker processes |
+| `--frame-ancestors` | csv | "" | default framing policy for sites without their own (see `site set`); empty leaves pages frameable, as PageLove |
 
 `--dev-insecure-auth` refuses to start on a non-loopback address.
 See `/hosting/` and `/docs/development.md` for production steps.
@@ -42,12 +43,15 @@ See `/hosting/` and `/docs/development.md` for production steps.
 pagelike site create NAME [--default-get allow|deny]
 pagelike site list
 pagelike site delete NAME
+pagelike site set NAME [--frame-ancestors LIST|none|any] [--image-metadata strip|keep]
 ```
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--data` | path | `./data` | data directory |
 | `--default-get` | enum | `allow` | unauthenticated `GET` policy: `allow` or `deny` |
+| `--frame-ancestors` | csv | | `set`: the site's framing policy (pagelike extension). `self` and http(s) origins send `Content-Security-Policy: frame-ancestors …` on every public-plane response; `none` refuses every frame; `any` removes the site's policy. Sign-in pages keep their own (`identity set --embed-origins`). |
+| `--image-metadata` | enum | `strip` | `set`: `strip` removes EXIF, XMP, IPTC and text chunks from JPEG, PNG and WebP images participants upload on the public plane, keeping pixels, colour profile and orientation (pagelike extension); `keep` stores them as sent, as PageLove. Authored files are never changed. |
 
 ## `pagelike key`
 

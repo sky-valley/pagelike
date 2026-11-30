@@ -23,8 +23,9 @@ import (
 //     name is dropped;
 //   - "<x/>" is an empty element for every tag name, void elements never
 //     have content, and elements still open at the end are closed there;
-//   - script, style, xmp, iframe, noembed, noframes and plaintext hold raw
-//     text; textarea and title hold escapable text; noscript holds markup;
+//   - script, style and xmp hold raw text; textarea and title hold
+//     escapable text; noscript, iframe, noembed, noframes and plaintext hold
+//     markup (live 2026-11-29, LO-16);
 //   - only complete references ("&amp;", "&#60;", "&copy;") are decoded, in
 //     text and in quoted attribute values; unquoted attribute values are
 //     kept as written; "<?…>" and "</ …>" are text; doctype ids are dropped;
@@ -47,9 +48,12 @@ var voidElements = map[string]bool{
 func IsVoid(name string) bool { return voidElements[name] }
 
 // rawTextElements hold unescaped text up to their end tag.
-var rawTextElements = map[string]bool{
-	"script": true, "style": true, "xmp": true, "iframe": true,
-	"noembed": true, "noframes": true, "plaintext": true,
+var rawTextElements = map[string]bool{"script": true, "style": true, "xmp": true}
+
+// markupElements are raw text to x/net/html's tokenizer but hold markup in
+// PageLove's model (noscript: LO-15; the rest: live 2026-11-29, LO-16).
+var markupElements = map[string]bool{
+	"noscript": true, "iframe": true, "noembed": true, "noframes": true, "plaintext": true,
 }
 
 type openElement struct {
@@ -125,12 +129,12 @@ func BuildTree(src string) (*html.Node, Spans) {
 			b.top().AppendChild(n)
 			if tt == html.SelfClosingTagToken || voidElements[n.Data] {
 				b.spans[n] = Span{Start: start, InnerStart: end, InnerEnd: end, End: end, ExplicitEnd: true, NoContent: true}
-				if n.Data == "noscript" || rawTextElements[n.Data] || n.Data == "textarea" || n.Data == "title" {
+				if markupElements[n.Data] || rawTextElements[n.Data] || n.Data == "textarea" || n.Data == "title" {
 					z.NextIsNotRawText()
 				}
 				continue
 			}
-			if n.Data == "noscript" {
+			if markupElements[n.Data] {
 				z.NextIsNotRawText()
 			}
 			b.stack = append(b.stack, openElement{n: n, start: start, inner: end})

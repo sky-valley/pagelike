@@ -441,7 +441,7 @@ which are not shipped (`admin/auth.html:196-211, 273-322`).
 **Server features.**
 - Rule and group documents as tables (`admin/auth.html:56-97, 100-336`):
   `Group` `admins` with **duplicated** `member` metas (`:56-64`), a parallel
-  legacy `GroupMembership` table (`:66-97`, R-PERM-61), rules keyed on
+  legacy `GroupMembership` table (`:66-97`, ignored: R-PERM-61, C-10), rules keyed on
   `admins`, per-email fallback rules (`admin1@example.com` …), selector list
   `tbody, tr[itemtype]` for admin writes (`:132`), GET on both
   `/admin/index.html` and `/admin/` (`:114-127`, R-PERM-19), public
@@ -1164,7 +1164,7 @@ workaround is harmless (the app still works) on pagelike.
 | W-7 | KANBAN `app.js:2016-2019` | "There is no CRDT and no PATCH on this platform." | PATCH → 501 (sse C8). | — |
 | W-8 | KANBAN `app.js:1887-1890` | Attributes cannot be written independently; a label rename rewrites the whole `<meta>`. | Same (element granularity). | — |
 | W-9 | ATS `admin/auth.html:38-47` | "Any public selector-scoped GET allow rule" opened "every selector of that resource for anonymous reads (explicit deny rules do not override it)", so roles moved to a separate page included from the private one. | Selector rules apply only to their selector; deny wins at the top tier (R-PERM-25, R-PERM-40). | ACC-AT-4, case `apps.ats.roles-include-in-table`. |
-| W-10 | ATS `admin/auth.html:66-68, 106-113` | The `admins` Group "isn't being resolved on this host (whoami shows roles=users only)"; rules duplicated per email; a parallel `GroupMembership` table added. | Both Group and GroupMembership resolve (R-PERM-58, R-PERM-61). | ACC-AT-4 (both paths). |
+| W-10 | ATS `admin/auth.html:66-68, 106-113` | The `admins` Group "isn't being resolved on this host (whoami shows roles=users only)"; rules duplicated per email; a parallel `GroupMembership` table added. | The Group resolves (R-PERM-58); GroupMembership is ignored (R-PERM-61, C-10). | ACC-AT-4, ACC-AT-4b. |
 | W-11 | N-BLOG (2026-08-12) | Platform issues found while building the ATS: selector rules not enforced on writes; missing client id broke login redirect; 403 without login guidance; silent file truncation; PDFs with wrong content type (sent as form upload instead of PUT); a module import killing a script silently. | Enforced (R-PERM-51); login link in 401 (R-PERM-55); no truncation (R-APPS-18); types (R-APPS-4). | ACC-AT-3, ACC-AT-6. |
 | W-12 | ATS `apply.html` comments (~440-444), `outbox/index.html` | Client-side Postmark token is a leak vector; confirmation email moved server-side (Trigger + HttpRequest). | Outbound HTTP from triggers (R-APPS-19.4). | ACC-AT-8. |
 | W-13 | SHOP `admin-auth.html:16-18` | `headers["Authorization"]` "is always empty" (HTTP/2 lowercases names); the gate would let everyone through. | Case-insensitive lookup (R-APPS-12). | ACC-SH-4, case `apps.shop.admin-basic-gate`. |
@@ -1200,7 +1200,7 @@ workaround is harmless (the app still works) on pagelike.
 | C-7 | Concurrent MOVE and `If-Match` | Docs: atomic, preconditions honoured. KANBAN: 3/4 concurrent MOVEs lost; every conditional write rejected (W-1). | Docs (protocol C-13). |
 | C-8 | PATCH / CRDT | Docs mention CRDT change-set PATCH. KANBAN: "no CRDT and no PATCH on this platform". | PATCH → 501 (sse C8). |
 | C-9 | Selector-scoped GET allow leaking other selectors | ATS W-9 vs docs' per-selector evaluation and deny-wins. | Docs. Probe P-APPS-18. |
-| C-10 | Group resolution | ATS W-10 vs D-R-GRP/R-PERM-58. | Docs; also honour legacy `GroupMembership` (R-PERM-61). |
+| C-10 | Group resolution | ATS W-10 vs D-R-GRP/R-PERM-58. | Docs: `Group` only. The legacy `GroupMembership` table is ignored, failing closed (R-PERM-61, permissions C7; reconciled 2026-11-29, LO-16). |
 | C-11 | Directory URL for writes | beta-js writes to `location.href` (directory URL when loaded at `/x/`); KANBAN and ATS hard-code `index.html` paths "so writes hit the right file". Docs cover GET/HEAD only. | Map all methods (R-APPS-6). Probe P-APPS-4. |
 | C-12 | Stored form after templated creation | D-RC: silent. Shipped sample poll: no `<base>`, no `p:template`, keeps `xmlns:p`. | Strip both (R-APPS-13.4). Probe P-APPS-1. |
 | C-13 | Where the shop's orders come from | SHOP `constraints.html:5-8`: "Orders are written by the shopper's browser". README and worker: orders are written by celld over WebDAV; `rules.html:26-30` agrees with the worker. | Internal inconsistency of the app; pagelike validates dav writes (R-PROTO-112), so the constraint protects either path. |
@@ -1595,7 +1595,7 @@ at `/auth/login` → `/admin/` `200` showing the new candidate; the CV link
 downloads (`200`, `application/pdf`). C → `403`.
 **ACC-AT-4b** (same with the per-email rules deleted over dav): B still gets
 `200` through the `admins` Group; with the Group deleted too and only the
-`GroupMembership` table left, B still gets `200`. Refs: R-PERM-19, R-PERM-54,
+`GroupMembership` table left, B gets `403` (C-10). Refs: R-PERM-19, R-PERM-54,
 R-PERM-58, R-PERM-61 (W-9, W-10).
 
 **ACC-AT-5 — Staff edits** (B; B)

@@ -144,11 +144,10 @@ test("ACC-AT-4b the admins Group and GroupMembership both resolve", { tag: "@tie
     const noGroup = noEmail.replace(/<div itemscope itemtype="https:\/\/pagelove.org\/Group">[\s\S]*?<\/div>/, "");
     expect(noGroup).not.toContain('itemtype="https://pagelove.org/Group"');
     await d.putOk("/admin/auth.html", noGroup);
-    // §7.6 expects the legacy GroupMembership table alone to still grant (C-10).
-    // The owning area decided the opposite: GroupMembership items are ignored,
-    // failing closed (permissions R-PERM-7, R-PERM-61, contradiction C7; case
-    // authz.group.groupmembership-legacy-ignored). The ATS itself never needs
-    // it — its Group resolves (above). Recorded as a deviation, not a failure.
+    // The legacy GroupMembership table alone grants nothing: its items are
+    // ignored, failing closed (permissions R-PERM-7, R-PERM-61, C7; apps C-10,
+    // LO-16; case authz.group.groupmembership-legacy-ignored). The ATS itself
+    // never needs it: its Group resolves (above).
     expect((await http(SITE, { cookie: admin3 })("GET", "/admin/")).status, "GroupMembership only: ignored (permissions C7)").toBe(403);
     const bob = await sessionCookie(SITE, "bob", PW.bob);
     expect((await http(SITE, { cookie: bob })("GET", "/admin/")).status).toBe(403);

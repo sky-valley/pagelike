@@ -1288,6 +1288,10 @@ keeps the response shareable (then reading-writing R-RW-102 applies).
   `Cache-Control: private`). Confidence: high.
 - Taint is per response, propagated from any nested composition (includes,
   stamps, templates inside included fragments).
+- **Live 2026-11-29 (LO-16):** a page with an `r:` resource binding, and a
+  page with a paginator, are also `private` on PageLove, whatever they read;
+  a page with only Liquid stays `public, max-age=5`, even when it reads
+  `request.query`. pagelike follows. Case `liquid.probe-1129.cache-control`.
 
 **R-COMP-150b A copy of Context.** A copy of `Context` carries the privacy
 of the identity in it: `let c = Context; c.request.auth.username` makes the

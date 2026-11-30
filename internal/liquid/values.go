@@ -167,7 +167,7 @@ func toString(v any) string {
 	case *Item:
 		return x.String()
 	case *Hash, *Request, map[string]any:
-		s, _ := encodeJSON(x, 0)
+		s, _ := encodeJSON(x, -1)
 		return s
 	case values.Range:
 		return strconv.Itoa(x.Index(0).(int)) + ".." + strconv.Itoa(x.Index(x.Len()-1).(int))
@@ -194,7 +194,7 @@ func toString(v any) string {
 		}
 		return b.String()
 	case reflect.Map:
-		s, _ := encodeJSON(v, 0)
+		s, _ := encodeJSON(v, -1)
 		return s
 	}
 	if s, ok := v.(fmt.Stringer); ok {

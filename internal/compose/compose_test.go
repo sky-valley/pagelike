@@ -224,10 +224,11 @@ func TestPagination(t *testing.T) {
 	p.author("/c.html", "<!DOCTYPE html>\n<html>\n<head><title>C</title></head>\n<body>\n<ul id=\"contacts\" xmlns:p=\"https://pagelove.org/1.0\" p:paginate=\"10\">\n<li>A</li>\n<li>B</li>\n<li>C</li>\n<li>D</li>\n<li>E</li>\n</ul>\n</body>\n</html>\n")
 	// Links name the request path and this paginator's (id-prefixed) page,
 	// in the order first, last, prev, next (live 2026-09-29), and keep the
-	// request's other parameters (kept standard: live drops them).
+	// request's other parameters (kept standard: live drops them). The
+	// paginator's text stays and the page's items follow it (LO-16).
 	r := p.do("GET", "/c.html?q=x&paginate:page=2&paginate:length=2", "", nil)
 	r.must(t, 200,
-		"<ul id=\"contacts\">\n\n\n<li>C</li>\n<li>D</li>\n\n</ul>",
+		"<ul id=\"contacts\">\n\n\n\n\n\n<li>C</li><li>D</li></ul>",
 		`<title>C</title><link rel="first" href="/c.html?q=x&amp;paginate:length=2&amp;paginate:contacts:page=1" title="contacts"><link rel="last" href="/c.html?q=x&amp;paginate:length=2&amp;paginate:contacts:page=3" title="contacts"><link rel="prev" href="/c.html?q=x&amp;paginate:length=2&amp;paginate:contacts:page=1" title="contacts"><link rel="next" href="/c.html?q=x&amp;paginate:length=2&amp;paginate:contacts:page=3" title="contacts"></head>`)
 	links := r.header.Values("Link")
 	if len(links) != 4 || links[0] != `</c.html?q=x&paginate:length=2&paginate:contacts:page=1>; rel="first"; title="contacts"` ||
@@ -240,6 +241,13 @@ func TestPagination(t *testing.T) {
 	f := p.do("GET", "/c.html?paginate:length=2", "", map[string]string{"Range": "selector=#contacts"})
 	f.must(t, 206, "<li>A</li>")
 	f.mustNot(t, "<li>C</li>")
+	// A write through a kept item still lands on its stored element, and the
+	// stored text is untouched: composition moved the text, not the items.
+	p.allow("GET", "PUT")
+	p.do("PUT", "/c.html", "<li>Z</li>", map[string]string{"Content-Type": "text/html", "Range": "selector=#contacts > li:nth-child(2)"}).must(t, 206)
+	if got := p.stored("/c.html"); !strings.Contains(got, "<li>A</li>\n<li>Z</li>\n<li>C</li>") {
+		t.Errorf("write through a paginated item: %q", got)
+	}
 
 	// Several paginators without ids are allowed and share the unprefixed
 	// parameters; without a <head> in the source only Link headers carry

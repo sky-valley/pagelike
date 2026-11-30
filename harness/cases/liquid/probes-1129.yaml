@@ -1,0 +1,128 @@
+# Liquid and composition: minimised live probes for issue #7 (open items 1-4 of
+# docs/compat/decisions-2026-09-29/composing-liquid.md). Expectations are loose;
+# the answers are read from the live observations.
+defaults:
+  area: liquid
+  requires: [liquid]
+  evidence: live-observed
+  confidence: high
+  source: "harness/observations/live-2026-11-29-probe-backlog (live 2026-11-29)"
+cases:
+  - id: liquid.probe-1129.cache-control
+    title: "Pages with a resource binding or a paginator are private, other composed pages public, max-age=5; a page's items follow the paginator's text"
+    live: true
+    feature: caching
+    site:
+      settings: {default_get: allow}
+      files:
+        - path: "${P}/plain.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>static</p></body></html>
+        - path: "${P}/liquid.html"
+          body: |
+            <!DOCTYPE html>
+            <html xmlns:p="https://pagelove.org/1.0"><body><p id="o" p:template="text/liquid">{{ 1 | plus: 1 }}</p></body></html>
+        - path: "${P}/query.html"
+          body: |
+            <!DOCTYPE html>
+            <html xmlns:p="https://pagelove.org/1.0"><body><p id="o" p:template="text/liquid">{{ request.query.q }}</p></body></html>
+        - path: "${P}/data.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><div itemscope itemtype="https://example.test${P}/Thing"><meta itemprop="name" content="A"></div></body></html>
+        - path: "${P}/bound.html"
+          body: |
+            <!DOCTYPE html>
+            <html xmlns:p="https://pagelove.org/1.0" xmlns:r="https://pagelove.org/Binding/CSS"><body>
+            <p id="o" r:things="[itemtype='https://example.test${P}/Thing']" p:template="text/liquid">{{ things | size }}</p>
+            </body></html>
+        - path: "${P}/paged.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body>
+            <ul id="list" xmlns:p="https://pagelove.org/1.0" p:paginate="2">
+              <li>a</li>
+              <li>b</li>
+              <li>c</li>
+            </ul>
+            </body></html>
+      rules: [{actor: "*", resource: "${P}/*", method: [GET, HEAD], action: Allow}]
+    steps:
+      - {name: static html, as: anonymous, request: {method: GET, path: "${P}/plain.html"}, expect: {status: 200, headers_absent: [Cache-Control]}}
+      - {name: liquid only, as: anonymous, request: {method: GET, path: "${P}/liquid.html"}, expect: {status: 200, headers: {Cache-Control: "public, max-age=5"}}}
+      - {name: liquid reading the query, as: anonymous, request: {method: GET, path: "${P}/query.html?q=x"}, expect: {status: 200, headers: {Cache-Control: "public, max-age=5"}}}
+      - {name: resource binding, as: anonymous, request: {method: GET, path: "${P}/bound.html"}, expect: {status: 200, headers: {Cache-Control: private}}}
+      - {name: "paginated page 1: the paginator's text stays, the page's items follow it", as: anonymous, request: {method: GET, path: "${P}/paged.html"}, expect: {status: 200, headers: {Cache-Control: private}, body_contains: ["<ul id=\"list\">\n  \n  \n  \n<li>a</li><li>b</li></ul>"]}}
+      - {name: paginated page 2, as: anonymous, request: {method: GET, path: "${P}/paged.html?paginate:page=2"}, expect: {status: 200, headers: {Cache-Control: private}, body_contains: ["<ul id=\"list\">\n  \n  \n  \n<li>c</li></ul>"]}}
+
+  - id: liquid.probe-1129.json-and-single-items
+    title: "json: n pretty-prints, 0 included, and a string indent is a filter error; sort leaves a single value unchanged"
+    live: true
+    feature: array filters
+    notes: >-
+      Adopted live (LO-16). The bare json, where and concat answers live PageLove gave are kept out of this
+      case: pagelike keeps them (keep-standard), and liquid.probe-1129.json-and-single-items.live asserts
+      PageLove's. Hash key order is not asserted: live printed group_by's keys as items, name.
+    site:
+      settings: {default_get: allow}
+      files:
+        - path: "${P}/t.html"
+          body: |
+            <!DOCTYPE html>
+            <html xmlns:p="https://pagelove.org/1.0"><body>
+            <div id="o" p:template="text/liquid">{% assign a = "x,y" | split: "," %}{% assign h = a | group_by: "size" | first %}{% assign s = h | sort: "name" %}
+            <span id="zero">{{ a | json: 0 }}</span>
+            <span id="two">{{ a | json: 2 }}</span>
+            <span id="str">{{ a | json: "2" }}</span>
+            <span id="sortitems">{{ s.items | size }}</span>
+            <span id="sortstr">{{ "s" | sort | json: 0 }}</span>
+            </div>
+            </body></html>
+      rules: [{actor: "*", resource: "${P}/*", method: [GET, HEAD], action: Allow}]
+    steps:
+      - name: render
+        as: anonymous
+        request: {method: GET, path: "${P}/t.html"}
+        expect:
+          status: 200
+          body_contains:
+            - "<span id=\"zero\">[\n\"x\",\n\"y\"\n]</span>"
+            - "<span id=\"two\">[\n  \"x\",\n  \"y\"\n]</span>"
+            - "<span id=\"sortitems\">2</span>"
+            - "<span id=\"sortstr\">\"s\"</span>"
+          body_matches: '<span id="str"><span itemscope itemtype="https://pagelove.org/Error">'
+
+  - id: liquid.probe-1129.json-and-single-items.live
+    title: "Live PageLove fails json without an indent, returns a single value from where unfiltered, and concat onto one returns only the argument"
+    status: live-divergence
+    live: true
+    feature: array filters
+    notes: >-
+      keep-standard (docs/decisions/0005, LO-16): the docs show {{ request | json }} as compact JSON
+      (R-LIQ-190), where on one value ignores its condition, and concat drops its input. pagelike keeps
+      compact json, filters a single value as [value], and concatenates onto [value].
+    site:
+      settings: {default_get: allow}
+      files:
+        - path: "${P}/t.html"
+          body: |
+            <!DOCTYPE html>
+            <html xmlns:p="https://pagelove.org/1.0"><body>
+            <div id="o" p:template="text/liquid">{% assign a = "x,y" | split: "," %}
+            <span id="bare">{{ a | json }}</span>
+            <span id="wherestr">{{ "s" | where: "x" | json: 0 }}</span>
+            <span id="concatstr">{{ "s" | concat: a | json: 0 }}</span>
+            </div>
+            </body></html>
+      rules: [{actor: "*", resource: "${P}/*", method: [GET, HEAD], action: Allow}]
+    steps:
+      - name: render
+        as: anonymous
+        request: {method: GET, path: "${P}/t.html"}
+        expect:
+          status: 200
+          body_contains:
+            - "json() indent argument must be an integer"
+            - "<span id=\"wherestr\">\"s\"</span>"
+            - "<span id=\"concatstr\">[\n\"x\",\n\"y\"\n]</span>"

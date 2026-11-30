@@ -48,6 +48,19 @@ type Settings struct {
 	// (pagelike extension for experiences played inside iframes). Empty
 	// means sign-in pages refuse to be framed (frame-ancestors 'none').
 	EmbedOrigins []string `json:"embed_origins,omitempty"`
+	// FrameAncestors is the site's framing policy (pagelike extension):
+	// when set, every public-plane response carries
+	// Content-Security-Policy: frame-ancestors with these sources. Each is
+	// "none", "self" or an http(s) origin. Empty sends no policy, as
+	// PageLove does, unless the instance sets a default. Sign-in pages keep
+	// their own policy (EmbedOrigins).
+	FrameAncestors []string `json:"frame_ancestors,omitempty"`
+	// ImageMetadata is what happens to the metadata (EXIF, XMP, IPTC, text
+	// chunks) of JPEG, PNG and WebP images participants upload on the
+	// public plane (pagelike extension): "" strips it before storing,
+	// keeping pixels and orientation; "keep" stores the bytes as sent, as
+	// PageLove does. Authored files are never changed.
+	ImageMetadata string `json:"image_metadata,omitempty"`
 	// SessionCookie overrides the session cookie name (default
 	// __Host-session on secure origins, pagelike_session otherwise).
 	SessionCookie string `json:"session_cookie,omitempty"`

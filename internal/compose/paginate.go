@@ -37,6 +37,7 @@ func (c *composer) finish(res *result) (*result, error) {
 	text := c.out.String()
 	anchors, trans := c.anchors, c.trans
 	if len(c.pagers) > 0 {
+		c.private = true // paginated pages are served private (live 2026-09-29 and 2026-11-29, LO-16)
 		var edits []edit
 		var links []string
 		var err error
@@ -119,14 +120,7 @@ func (c *composer) paginate(text string) ([]edit, []string, error) {
 			page = pages
 		}
 		first, last := (page-1)*length, page*length
-		for i, k := range kids {
-			if i >= first && i < last {
-				continue
-			}
-			if sp, ok := spans.By[k]; ok {
-				edits = append(edits, edit{start: sp.Start, end: sp.End})
-			}
-		}
+		edits = append(edits, pageEdits(text, spans, el, kids, first, last)...)
 		if pages <= 1 {
 			continue
 		}
@@ -163,6 +157,68 @@ func (c *composer) paginate(text string) ([]edit, []string, error) {
 	}
 	sort.SliceStable(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
 	return edits, headers, nil
+}
+
+// pageEdits removes the paginated element's children outside [first, last).
+// Live PageLove (2026-09-29 and 2026-11-29, LO-16) keeps the element's text
+// where it was and appends the page's items after it:
+// "<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>" pages to "<ul>\n  \n  \n<li>a</li></ul>".
+// The same text results here from moving the text, not the items, so the
+// kept items keep their write-through anchors: every text child is cut and
+// all of it is inserted before the first kept item. When the children hold
+// anything but elements and text (a comment), only the items are cut.
+func pageEdits(text string, spans dom.Spans, el *nethtml.Node, kids []*nethtml.Node, first, last int) []edit {
+	var cut []edit
+	for i, k := range kids {
+		if i >= first && i < last {
+			continue
+		}
+		if sp, ok := spans.By[k]; ok {
+			cut = append(cut, edit{start: sp.Start, end: sp.End})
+		}
+	}
+	elSpan, ok := spans.By[el]
+	if !ok {
+		return cut
+	}
+	// The gaps between element children are the text children.
+	type gap struct{ start, end int }
+	var gaps []gap
+	pos := elSpan.InnerStart
+	for _, k := range kids {
+		sp, ok := spans.By[k]
+		if !ok {
+			return cut
+		}
+		gaps = append(gaps, gap{pos, sp.Start})
+		pos = sp.End
+	}
+	gaps = append(gaps, gap{pos, elSpan.InnerEnd})
+	var all strings.Builder
+	for _, g := range gaps {
+		if g.start > g.end || strings.Contains(text[g.start:g.end], "<") {
+			return cut
+		}
+		all.WriteString(text[g.start:g.end])
+	}
+	keptStart := spans.By[kids[first]].Start
+	var out []edit
+	for i, g := range gaps {
+		if g.start < g.end {
+			out = append(out, edit{start: g.start, end: g.end})
+		}
+		if i == first {
+			out = append(out, edit{start: keptStart, end: keptStart, text: all.String()})
+		}
+	}
+	out = append(out, cut...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].start != out[j].start {
+			return out[i].start < out[j].start
+		}
+		return out[i].end > out[j].end // a cut before an insertion at its end
+	})
+	return out
 }
 
 // keptQuery is the request's query without the paginator's page parameter

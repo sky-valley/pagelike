@@ -19,6 +19,7 @@ example under [`/examples/<name>/`](/examples/).
 | [Liquid templates](/build/liquid/) | bindings, includes, stamps, server-rendered HTML | [`/examples/board/`](/examples/board/) |
 | [Live updates](/build/sse/) | SSE subscribe, replay with `Last-Event-ID`, reset semantics | [`/examples/poll/`](/examples/poll/) |
 | [Remember participants](/build/managed-identity/) | managed hosting, quiet identity restoration across devices | browser hosting tests |
+| [Server-side work](/build/requests-are-data/) | requests are data: a worker holding secrets answers in the page | `test/patterns/requests_test.go` |
 | [Migrate from PageLove](/build/migrate/) | moving a PageLove host to pagelike byte-for-byte | n/a |
 
 Each tutorial starts with the assumption that you can install the

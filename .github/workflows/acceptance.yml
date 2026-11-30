@@ -1,0 +1,61 @@
+name: acceptance
+
+# The release acceptance suite (e2e/tests/apps): real PageLove apps and the
+# official client, unmodified, against pagelike in Chrome. It clones the
+# public upstream repositories at the commits in research/COMMITS.txt, so it
+# makes network calls to GitHub and the npm registry only, never to PageLove.
+# Scenarios built from the PageLove docs snapshot (not in this repository)
+# skip here; run them with the acceptance-run skill before a release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, to notice upstream or toolchain drift
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apps:
+    name: release acceptance (upstream apps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: clone the upstream apps
+        run: tools/research/clone_upstream.sh
+      - name: install
+        working-directory: e2e
+        run: npm ci
+      # demo-apps' own Playwright suite (ACC-UP) runs on Playwright's bundled
+      # Chromium; the rest use the runner's Chrome.
+      - name: install Playwright's Chromium
+        working-directory: e2e
+        run: npx playwright install --with-deps chromium
+      - name: playwright (tests/apps)
+        working-directory: e2e
+        env:
+          PAGELIKE_REQUIRE_UPSTREAM: "1"
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/acceptance.json
+        run: npx playwright test tests/apps --reporter=json,line
+      - name: status column
+        if: always()
+        working-directory: e2e
+        run: |
+          if [ -f "$RUNNER_TEMP/acceptance.json" ]; then
+            { echo '```'; node tools/acceptance-status.mjs "$RUNNER_TEMP/acceptance.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-report
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: ignore
