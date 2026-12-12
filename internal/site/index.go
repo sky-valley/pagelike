@@ -131,7 +131,7 @@ func (ix *Index) Get(ctx context.Context) (*Snapshot, error) {
 		}
 		live[m.Path] = true
 		pd := ix.docs[m.Path]
-		if pd == nil || pd.Version != m.Version {
+		if pd == nil || pd.Version != m.Version || pd.ETag != m.ETag {
 			d, err := ix.site.Store.Get(ctx, m.Path)
 			if err != nil {
 				continue // deleted concurrently; next generation will reconcile
