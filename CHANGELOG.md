@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.1 — 2026-12-12
+
+Fixed:
+
+- A document deleted and created again is read afresh. A hosted site kept
+  enforcing its previous version's rules, Triggers and schemas after a new
+  version was installed, until the process restarted.
+
 ## v0.5.0 — 2026-11-30
 
 New:
