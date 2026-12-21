@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,6 +25,7 @@ import (
 	"github.com/sky-valley/pagelike/internal/report"
 	"github.com/sky-valley/pagelike/internal/server"
 	"github.com/sky-valley/pagelike/internal/site"
+	"github.com/sky-valley/pagelike/internal/store"
 )
 
 const usage = `pagelike — a PageLove-compatible document runtime
@@ -402,8 +402,12 @@ func cmdPortable(cmd string, args []string) error {
 	return nil
 }
 
-// backup writes a consistent copy of every site database (VACUUM INTO),
-// its blobs, and the control database. Restore by stopping pagelike and
+// backup writes a consistent copy of every site (its database and the
+// blobs that copy names) and of the control database. It only reads the
+// data directory, so the host keeps serving while it runs: stopping the
+// host for a backup refuses every request in the meantime. Each database
+// is copied in one read transaction, so a site is consistent in itself;
+// sites are independent of each other. Restore by stopping pagelike and
 // copying the backup directory over the data directory.
 func backup(ctx context.Context, reg *site.Registry, data, out string) error {
 	names, err := reg.List()
@@ -414,53 +418,21 @@ func backup(ctx context.Context, reg *site.Registry, data, out string) error {
 		return err
 	}
 	for _, n := range names {
-		st, err := reg.Get(ctx, n)
+		err := store.Snapshot(ctx, filepath.Join(data, "sites", n), filepath.Join(out, "sites", n))
+		if err != nil && !reg.Exists(n) {
+			// Deleted while it was being copied: it is not in the backup.
+			os.RemoveAll(filepath.Join(out, "sites", n))
+			continue
+		}
 		if err != nil {
-			return err
-		}
-		dst := filepath.Join(out, "sites", n)
-		if err := os.MkdirAll(filepath.Join(dst, "blobs"), 0o750); err != nil {
-			return err
-		}
-		os.Remove(filepath.Join(dst, "site.db"))
-		if err := st.Store.Backup(ctx, filepath.Join(dst, "site.db")); err != nil {
 			return fmt.Errorf("backup %s: %w", n, err)
-		}
-		entries, _ := os.ReadDir(filepath.Join(st.Store.Dir(), "blobs"))
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), ".") {
-				continue
-			}
-			if err := copyFile(filepath.Join(st.Store.Dir(), "blobs", e.Name()), filepath.Join(dst, "blobs", e.Name())); err != nil {
-				return err
-			}
 		}
 		fmt.Printf("backed up site %s\n", n)
 	}
-	ctl, err := control.Open(data)
-	if err != nil {
-		return err
+	if _, err := os.Stat(filepath.Join(data, "control.db")); errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	defer ctl.Close()
-	os.Remove(filepath.Join(out, "control.db"))
-	return ctl.Backup(ctx, filepath.Join(out, "control.db"))
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	o, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(o, in); err != nil {
-		o.Close()
-		return err
-	}
-	return o.Close()
+	return store.VacuumInto(ctx, filepath.Join(data, "control.db"), filepath.Join(out, "control.db"))
 }
 
 // cmdEvents maintains a site's stored stream events. The server prunes

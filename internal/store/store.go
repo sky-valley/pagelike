@@ -223,7 +223,7 @@ func Open(dir string) (*Site, error) {
 		return nil, fmt.Errorf("store: index outbox.okey: %w", err)
 	}
 	s := &Site{dir: dir, db: db}
-	if err := s.sweepBlobs(); err != nil {
+	if err := s.SweepBlobs(context.Background(), 0); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -342,16 +342,19 @@ func (s *Site) WriteBlob(r io.Reader) (sha string, size int64, err error) {
 	return sha, size, nil
 }
 
-// sweepBlobs removes blob files that no committed document references
-// (left behind by an interrupted upload or a replaced/deleted blob).
-func (s *Site) sweepBlobs() error {
+// SweepBlobs removes the blob files no committed row names that are older
+// than age, by their modification time: an upload is durable before the
+// transaction naming it commits, so a younger one may yet be named. Open
+// sweeps with no age (nothing writes to a site that is not open yet); the
+// serving process sweeps on a timer, with an age far beyond any request.
+func (s *Site) SweepBlobs(ctx context.Context, age time.Duration) error {
 	dir := filepath.Join(s.dir, "blobs")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	refs := map[string]bool{}
-	rows, err := s.db.Query(`SELECT blob_sha FROM documents WHERE blob_sha != '' UNION SELECT blob_sha FROM authored WHERE blob_sha != '' UNION SELECT blob_sha FROM published_documents WHERE blob_sha != ''`)
+	rows, err := s.db.QueryContext(ctx, `SELECT blob_sha FROM documents WHERE blob_sha != '' UNION SELECT blob_sha FROM authored WHERE blob_sha != '' UNION SELECT blob_sha FROM published_documents WHERE blob_sha != ''`)
 	if err != nil {
 		return err
 	}
@@ -361,10 +364,21 @@ func (s *Site) sweepBlobs() error {
 		refs[sha] = true
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cutoff := time.Now().Add(-age)
 	for _, e := range entries {
-		if !refs[e.Name()] {
-			os.Remove(filepath.Join(dir, e.Name()))
+		if refs[e.Name()] {
+			continue
 		}
+		if age > 0 {
+			info, err := e.Info()
+			if err != nil || info.ModTime().After(cutoff) {
+				continue
+			}
+		}
+		os.Remove(filepath.Join(dir, e.Name()))
 	}
 	return nil
 }
@@ -709,8 +723,92 @@ func (s *Site) Checkpoint(ctx context.Context) error {
 	return err
 }
 
-// Backup writes a consistent copy of the database to dst using VACUUM INTO.
-func (s *Site) Backup(ctx context.Context, dst string) error {
-	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, dst)
+// Snapshot writes a consistent copy of the site in dir to the directory
+// dst: its database (VACUUM INTO, one read transaction) and the blobs that
+// copy names. It only reads dir, so it runs beside the process serving the
+// site: Open would write the schema and sweep the blobs no committed row
+// names yet, and an upload is durable before the transaction naming it
+// commits, so opening the site beside its host could lose that upload. The
+// host sweeps a blob only once no row names it and it is an hour old, so
+// one the copy names is still there unless it was replaced in the moment
+// between the copy and the read; then Snapshot fails and the next run
+// starts over.
+func Snapshot(ctx context.Context, dir, dst string) error {
+	if err := os.MkdirAll(filepath.Join(dst, "blobs"), 0o750); err != nil {
+		return err
+	}
+	out := filepath.Join(dst, "site.db")
+	if err := vacuumInto(ctx, filepath.Join(dir, "site.db"), out); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", "file:"+out+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, `SELECT blob_sha FROM documents WHERE blob_sha != '' UNION SELECT blob_sha FROM authored WHERE blob_sha != '' UNION SELECT blob_sha FROM published_documents WHERE blob_sha != ''`)
+	if err != nil {
+		return err
+	}
+	var shas []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			rows.Close()
+			return err
+		}
+		shas = append(shas, sha)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, sha := range shas {
+		if len(sha) != 64 || strings.ContainsAny(sha, "./\\") {
+			return fmt.Errorf("store: bad blob id in %s", dir)
+		}
+		if err := copyFile(filepath.Join(dir, "blobs", sha), filepath.Join(dst, "blobs", sha)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// VacuumInto writes a consistent copy of the SQLite database at src to dst,
+// opening src read-only: no schema, no pragma that writes, so it may run
+// beside the process that owns the database. dst must not exist.
+func VacuumInto(ctx context.Context, src, dst string) error { return vacuumInto(ctx, src, dst) }
+
+func vacuumInto(ctx context.Context, src, dst string) error {
+	if _, err := os.Stat(src); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", "file:"+src+"?mode=ro&_pragma=busy_timeout(10000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, dst)
 	return err
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

@@ -133,6 +133,9 @@ func (s *Server) StartJanitor(ctx context.Context) {
 				for _, n := range names {
 					if st, err := s.Sites.Get(ctx, n); err == nil {
 						st.Store.PruneEvents(ctx, time.Now().Add(-httpapi.Retention))
+						// Uploads no document names any more: only an open
+						// swept them before, and a host runs for weeks.
+						st.Store.SweepBlobs(ctx, time.Hour)
 					}
 				}
 			}

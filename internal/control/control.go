@@ -137,12 +137,6 @@ func (c *DB) Revoke(ctx context.Context, idOrPrefix string) (bool, error) {
 	return n > 0, nil
 }
 
-// Backup writes a consistent copy of the control database.
-func (c *DB) Backup(ctx context.Context, dst string) error {
-	_, err := c.db.ExecContext(ctx, `VACUUM INTO ?`, dst)
-	return err
-}
-
 // PresentedKey extracts a key from Authorization: Bearer or Basic (password).
 func PresentedKey(authz string) string {
 	authz = strings.TrimSpace(authz)
