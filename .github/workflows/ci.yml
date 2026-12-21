@@ -27,6 +27,13 @@ jobs:
       # and the crash/durability tests.
       - name: go test
         run: go test ./...
+      # A backup job often runs as root over a runtime that does not. The test
+      # of that hands the data to another user, so without root it is skipped.
+      - name: backup as root
+        run: |
+          go test -c -o /tmp/pagelike.test ./cmd/pagelike
+          sudo /tmp/pagelike.test -test.v -test.run '^TestBackupAsRootLeavesTheOwnerItsFiles$' | tee /tmp/backup-as-root.out
+          grep -q -- '--- PASS: TestBackupAsRootLeavesTheOwnerItsFiles' /tmp/backup-as-root.out
 
   e2e:
     name: browser suites (Chrome)

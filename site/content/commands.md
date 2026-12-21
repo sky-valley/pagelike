@@ -123,7 +123,8 @@ pagelike migrate --from-dav <PageLove WebDAV URL> --key-file FILE
 ```
 
 `pagelike backup` writes an online-consistent copy of every site
-database (`VACUUM INTO`) plus its blobs and the control database.
+database (`VACUUM INTO`) plus the blobs it names and the control database.
+It only reads the data directory, so it runs beside a serving pagelike.
 Restore by stopping pagelike and copying the backup directory over
 the data directory. `pagelike migrate` moves a host from PageLove to
 pagelike byte-for-byte; see [`/compat/migration/`](/compat/migration/)
