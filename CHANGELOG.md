@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Fixed:
+
+- `pagelike backup` is the online snapshot it was documented to be. It
+  opened each site as the runtime does, which removes every stored upload no
+  committed document names, so run beside a serving runtime it could delete
+  an upload that was still being saved. It now only reads: each site is
+  copied in one read transaction with the blobs that copy names, and nothing
+  in the data directory is written. A runtime no longer has to be stopped to
+  be backed up ([0007](docs/decisions/0007-a-backup-only-reads.md)).
+
+Changed:
+
+- `serve` and `host` remove uploads no document has named for an hour, once
+  a minute. Before, they were removed only when a site was next opened, so a
+  runtime that kept running kept them.
+- A backup names on standard error any upload a document refers to that is
+  not on disk, and carries on. A site deleted while the backup runs is left
+  out of it.
+
 ## v0.5.1 — 2026-12-12
 
 Fixed:

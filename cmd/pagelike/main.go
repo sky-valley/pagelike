@@ -414,25 +414,41 @@ func backup(ctx context.Context, reg *site.Registry, data, out string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(out, "sites"), 0o750); err != nil {
+	if err := backupSites(ctx, reg, data, out, names); err != nil {
 		return err
-	}
-	for _, n := range names {
-		err := store.Snapshot(ctx, filepath.Join(data, "sites", n), filepath.Join(out, "sites", n))
-		if err != nil && !reg.Exists(n) {
-			// Deleted while it was being copied: it is not in the backup.
-			os.RemoveAll(filepath.Join(out, "sites", n))
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("backup %s: %w", n, err)
-		}
-		fmt.Printf("backed up site %s\n", n)
 	}
 	if _, err := os.Stat(filepath.Join(data, "control.db")); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	return store.VacuumInto(ctx, filepath.Join(data, "control.db"), filepath.Join(out, "control.db"))
+}
+
+// backupSites copies the sites named, which were there a moment ago: the
+// host may have deleted one since (a temporary site at its hour's end), or
+// delete it while it is copied. Such a site is not in the backup.
+func backupSites(ctx context.Context, reg *site.Registry, data, out string, names []string) error {
+	if err := os.MkdirAll(filepath.Join(out, "sites"), 0o750); err != nil {
+		return err
+	}
+	for _, n := range names {
+		missing, err := store.Snapshot(ctx, filepath.Join(data, "sites", n), filepath.Join(out, "sites", n))
+		if !reg.Exists(n) {
+			if err := os.RemoveAll(filepath.Join(out, "sites", n)); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("backup %s: %w", n, err)
+		}
+		// The copy is as faithful as the site: a document whose upload is
+		// not on disk is not readable in the site either.
+		for _, sha := range missing {
+			fmt.Fprintf(os.Stderr, "pagelike: backup %s: blob %s is named by a document and not on disk\n", n, sha)
+		}
+		fmt.Printf("backed up site %s\n", n)
+	}
+	return nil
 }
 
 // cmdEvents maintains a site's stored stream events. The server prunes

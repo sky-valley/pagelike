@@ -125,9 +125,10 @@ The process admits at most 32 ordinary requests, four writes and 64 streams
 concurrently. Excess work receives 503 and `Retry-After`. Deploy with bounded
 disk and process resources. To make a complete backup, run
 `pagelike backup --data /durable/path --out /new/snapshot` beside the running
-runtime, as the user it runs as, and copy the snapshot off-host. The backup only
-reads the data directory, and each site is copied in one read transaction, so
-the runtime keeps serving; stopping it for a backup would refuse every request
-and end every stream until it is back. Run it as the runtime's user because
-SQLite makes its write-ahead files beside a database that has none yet. Restore using the same binary, reconcile the
+runtime and copy the snapshot off-host. The backup only reads the data
+directory, and each site is copied in one read transaction, so the runtime
+keeps serving; stopping it for a backup would refuse every request and end
+every stream until it is back. It may run as root or as the runtime's user
+([0007](decisions/0007-a-backup-only-reads.md)). No other command that opens
+a site belongs beside a runtime that is taking uploads. Restore using the same binary, reconcile the
 authority's current installations and removals, then reopen the edge.
