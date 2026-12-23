@@ -698,3 +698,78 @@ cases:
           etag_differs: "${post_etag}"
           headers:
             ETag: '"43a59daefa9db2b5b4943d173921bc73580ccdbcd66263d500b5c49e75b676ca-43a59daefa9db2b5b4943d173921bc73580ccdbcd66263d500b5c49e75b676ca-2"'
+
+  - id: rw.post.nul-in-tag-name
+    title: Markup with a NUL in a tag name is stored with U+FFFD in its place, and the document takes the next write
+    area: reading-writing
+    feature: POST selector append
+    evidence: inferred
+    source: "HTML Standard §13.2.5.8 Tag name state (U+0000 NULL is appended to the tag name as U+FFFD); a request's body never decides whether the requests after it are served"
+    confidence: medium
+    requires: []
+    live: false
+    notes: "Not sent to PageLove: a body chosen to trip a parser is not a polite probe. Through v0.6.0 the second step answered 500, and the first stored the attributes of such a tag wrongly."
+    site:
+      settings: {default_get: allow}
+      files:
+        - path: "${P}/nul.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><ul id="list"><li>first</li></ul></body></html>
+      rules:
+        - {actor: "*", resource: "${P}/*", method: [GET, HEAD, POST, PUT, DELETE], action: Allow}
+    steps:
+      - name: append an element whose tag name has a NUL
+        as: anonymous
+        request:
+          method: POST
+          path: "${P}/nul.html"
+          headers: {Range: "selector=#list", Content-Type: "text/html"}
+          body: "<li\0 id=odd class='kept'>odd</li\0>"
+        expect:
+          status: 206
+          body: "<li\uFFFD id=\"odd\" class=\"kept\">odd</li\uFFFD>"
+      - name: a start tag that is nothing but a name with a NUL
+        as: anonymous
+        request:
+          method: POST
+          path: "${P}/nul.html"
+          headers: {Range: "selector=#list", Content-Type: "text/html"}
+          body: "<A\0>"
+        expect:
+          status: 206
+          body: "<a\uFFFD></a\uFFFD>"
+      - name: the next write to the document is taken
+        as: anonymous
+        request:
+          method: POST
+          path: "${P}/nul.html"
+          headers: {Range: "selector=#list", Content-Type: "text/html"}
+          body: "<li>after</li>"
+        expect:
+          status: 206
+          body_html: "<li>after</li>"
+      - name: the element is addressed by the attributes written after its name
+        as: anonymous
+        request:
+          method: GET
+          path: "${P}/nul.html"
+          headers: {Range: "selector=#odd.kept"}
+        expect:
+          status: 206
+          body: "<li\uFFFD id=\"odd\" class=\"kept\">odd</li\uFFFD>"
+      - name: a whole-document write is taken too
+        as: anonymous
+        request:
+          method: PUT
+          path: "${P}/nul.html"
+          headers: {Content-Type: "text/html"}
+          body: "<p\0\0 id=p>kept</p\0\0>"
+        expect:
+          status: [200, 204]
+      - name: and reads back in its stored form
+        as: anonymous
+        request: {method: GET, path: "${P}/nul.html"}
+        expect:
+          status: 200
+          body_contains: "<p\uFFFD\uFFFD id=\"p\">kept</p\uFFFD\uFFFD>"

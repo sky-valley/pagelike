@@ -16,9 +16,13 @@ development impersonation or local login. Neither credential becomes app data.
 
 The identity authority redeems a single-use site-scoped pass into a minimal
 subject and a server-only session reference. Cookies are secure, host-only,
-HttpOnly and partitioned. Authenticated requests revalidate the session reference
-with the authority. Public reads continue anonymously when the authority is
-unavailable; writes fail. The authority owns logout and revocation. No external
+HttpOnly and partitioned. Authenticated requests and open streams check the
+session reference with the authority, which owns logout and revocation. An
+acceptance is remembered for less than a minute, so a logout or a revocation
+there ends participation here within 60 seconds
+([0008](decisions/0008-an-accepted-session-is-trusted-for-a-minute.md)). Public
+reads continue anonymously when the authority is unavailable; a write fails
+once the participant's last acceptance is no longer remembered. No external
 account claims are disclosed by this protocol.
 
 Removal ends serving and participation while retaining stored documents.
@@ -121,9 +125,27 @@ Other data is validated JSON or plain text, bounded at 512 KiB. JPEG, PNG and
 GIF uploads are decoded and re-encoded without metadata, bounded at 10 MiB
 and 16 million pixels; GIF uploads retain their first frame as a still image.
 
-The process admits at most 32 ordinary requests, four writes and 64 streams
-concurrently. Excess work receives 503 and `Retry-After`. Deploy with bounded
-disk and process resources. To make a complete backup, run
+The process admits at most 32 ordinary requests, four writes and 1,000 streams
+concurrently. Excess work receives 503 and `Retry-After`. Set
+`PAGELIKE_MAX_STREAMS` to a whole number of at least one for another stream
+limit; a value the host cannot read stops it before it serves anything.
+
+Size the stream limit to the machine. An open stream holds a connection and
+about 180 KB of memory while events flow. Measured on one processor, with
+every subscriber of one document reading it again at each event: 1,000
+subscribers, half of them signed in, took a write a second with half of the
+deliveries within 150 ms and all within 700 ms, using under half of the
+processor and 180 MB; 2,000 anonymous subscribers took the same with half
+within 170 ms and all within a second, using over half of the processor and
+330 MB; 2,000 of whom half were signed in took four fifths of the processor
+and 340 MB, with half of the deliveries within 300 ms and the slowest taking
+up to four seconds. Each signed-in subscriber's session
+is looked at every second, which takes about a quarter of a processor for
+every 1,000 of them with nothing being written. Whatever proxies the host
+needs room for the same number of connections: one that runs out answers for
+every site behind it.
+
+Deploy with bounded disk and process resources. To make a complete backup, run
 `pagelike backup --data /durable/path --out /new/snapshot` beside the running
 runtime and copy the snapshot off-host. The backup only reads the data
 directory, and each site is copied in one read transaction, so the runtime

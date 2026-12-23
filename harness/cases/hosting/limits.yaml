@@ -1,0 +1,28 @@
+cases:
+  - id: HOST.limits.streams
+    area: hosting
+    evidence: inferred
+    source: "docs/spec/hosting.md R-HOST-3: streams beyond the configured limit are refused with 503 and Retry-After, and a place frees when a stream ends"
+    live: false
+    root: true
+    hosted: true
+    site: {settings: {max_streams: 2}}
+    steps:
+      - publish:
+          version: one
+          generation: 1
+          participation: true
+          files:
+            index.html: '<p>Anyone may read.</p>'
+            data/list.html: '<ul id="items"></ul>'
+            rules.html: '<div itemscope itemtype="https://pagelove.org/AuthorizationRule"><meta itemprop="actor" content="*"><meta itemprop="resource" content="/data/*"><meta itemprop="method" content="GET"><meta itemprop="action" content="Allow"></div>'
+      - sse_open: {name: first, path: /data/list.html}
+      - sse_open: {name: second, path: /data/list.html}
+      - sse_open: {name: third, path: /data/list.html, expect: {status: 503, headers: {Retry-After: '1'}}}
+      - name: full streams refuse no read
+        request: {method: GET, path: /data/list.html}
+        expect: {status: 200}
+      - sse_close: {name: first}
+      - sleep_ms: 500
+      - sse_open: {name: fourth, path: /data/list.html}
+      - sse_open: {name: fifth, path: /data/list.html, expect: {status: 503}}

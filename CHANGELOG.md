@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+Fixed:
+
+- Markup with a NUL in a tag name (`<li\0 id=x>`) is read as the HTML
+  Standard reads it, the NUL as U+FFFD. A write of a tag that was nothing
+  but such a name (`<a\0>`) answered 500, and a longer one stored its
+  attributes wrongly, the first letters of the first one lost. A managed
+  host refuses a participant's element of such a name with 422, like any
+  other it will not store.
+- A write that panics is rolled back as it fails. It was rolled back only
+  once its context ended, which for a request is at once, and for a write
+  under a longer context left the site refusing writes until then.
+
+Changed:
+
+- A managed host admits 1,000 event streams at once, where it admitted 64,
+  and `PAGELIKE_MAX_STREAMS` sets another limit. Whatever proxies the host
+  needs room for as many connections ([hosting](docs/hosting.md)).
+- A managed host remembers the identity authority's acceptance of a session
+  for less than a minute, and no longer asks about it on every request, every
+  second of an open stream and every event delivered to one. A logout or a
+  revocation at the authority now ends participation within 60 seconds, where
+  it was at the next request, and a participant accepted within the last
+  minute can write through an authority outage until that minute is over
+  ([0008](docs/decisions/0008-an-accepted-session-is-trusted-for-a-minute.md)).
+- A selector write parses its document twice, once as it was stored and once
+  as it is stored now. It parsed the document five times, and six on a managed
+  host: again for the tag a precondition is checked against, for the response,
+  for the check of what a participant may store, and for the index the next
+  request reads. A write to a long document takes under half the time it took,
+  and what it answers is unchanged
+  ([performance](docs/compat/performance.md)).
+
 ## v0.6.0 — 2026-12-21
 
 Fixed:

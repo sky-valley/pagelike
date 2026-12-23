@@ -110,6 +110,9 @@ steps:
   - sse_close: {name: s1}
   - prune_events: true               # local only (requires: [sse-control]): drop retained
                                      # events as if the retention window had passed
+  - authority: {refuse: alice}       # hosted only: the identity authority refuses alice's session from now on;
+                                     # {down: true} fails its every answer until {down: false};
+                                     # {asked: {alice: 1}} checks how often it was asked to validate her session
 
   # concurrency: steps inside run simultaneously; expectations checked per step
   - parallel:
@@ -227,3 +230,5 @@ When an `sse_expect` fails, the failure lists every event the stream saw.
 `microdata` expectation values are `${…}`-expanded like other expectations.
 `site.settings.max_request_body_bytes` is applied after the case's files are
 uploaded, so setup is not refused by a small cap.
+`site.settings.max_streams` on a hosted case is the stream limit of the host
+the case runs against.

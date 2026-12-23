@@ -74,3 +74,23 @@ func TestMarkupInIframeNoembedNoframesPlaintext(t *testing.T) {
 		}
 	}
 }
+
+// A NUL in a tag name: the tokenizer names the element with U+FFFD in its
+// place, as the HTML Standard's tag name state does, which is three bytes
+// for the one written. The attributes are still read from where the name
+// ends in the source. They were read from two bytes further on for each
+// NUL: past the end of a short tag, which stopped the request with a fault,
+// and from the middle of a longer one's attributes.
+func TestANulInATagNameLeavesItsAttributesWhereTheyAre(t *testing.T) {
+	for _, c := range []struct{ src, stored string }{
+		{"<A\x00>", "<a\ufffd></a\ufffd>"},
+		{"<a\x00 b=c>x</a\x00>", "<a\ufffd b=\"c\">x</a\ufffd>"},
+		{"<p\x00\x00 id=x class='y'>t", "<p\ufffd\ufffd id=\"x\" class=\"y\">t</p\ufffd\ufffd>"},
+		{"<x\x00/>after", "<x\ufffd></x\ufffd>after"},
+	} {
+		doc, _ := dom.BuildTree(c.src)
+		if got := htmlser.String(doc, htmlser.Options{PageLove: true}); got != c.stored {
+			t.Errorf("%q is stored as %q, want %q", c.src, got, c.stored)
+		}
+	}
+}

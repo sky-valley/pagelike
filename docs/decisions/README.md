@@ -9,6 +9,7 @@
 | [0005](0005-divergence-policy.md) | How differences from PageLove are resolved | accepted |
 | [0006](0006-security-divergences.md) | Security divergences from PageLove | accepted |
 | [0007](0007-a-backup-only-reads.md) | A backup only reads, and the runtime clears its own stale uploads | accepted |
+| [0008](0008-an-accepted-session-is-trusted-for-a-minute.md) | A managed host trusts an accepted session for a minute | accepted |
 
 Per-case compatibility decisions are in `docs/compat/decisions.md` and
 `docs/compat/decisions-2026-09-29/`.

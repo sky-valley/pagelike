@@ -286,7 +286,7 @@ func (e *Engine) putSelector(ctx context.Context, w *WriteCtx) (*Result, error) 
 	}
 	// The response is the new element as a read now serves it, tagged like
 	// one (R-RW-58, live 2026-09-28).
-	served := servedAfter(stored, after)
+	served := w.servedAfter(stored, after)
 	frag := servedNodes(nodes, served)
 	etag := FragmentETag(frag, stored.Version)
 	if el := firstElement(nodes); el != nil {
@@ -378,7 +378,7 @@ func (e *Engine) postSelector(ctx context.Context, w *WriteCtx) (*Result, error)
 	// whitespace (clients parse it as one node), tagged as the inserted
 	// child, not the anchor (live 2026-09-28, superseding R-RW-73).
 	inserted := trimSpaceNodes(nodes)
-	frag := servedNodes(inserted, servedAfter(stored, after))
+	frag := servedNodes(inserted, w.servedAfter(stored, after))
 	res := &Result{Status: http.StatusPartialContent, Header: http.Header{}, Body: []byte(frag)}
 	res.Header.Set("Content-Range", "selector "+op.Range.Selector)
 	res.Header.Set("Content-Type", markupType(w.Doc.ContentType))
@@ -588,14 +588,9 @@ func (e *Engine) editSource(w *WriteCtx, after *html.Node, cands [][]dom.Edit) [
 	return want
 }
 
-// sourceSpans correlates w.Before with the stored source it was parsed from.
-func (w *WriteCtx) sourceSpans() dom.Spans {
-	if w.spans == nil {
-		sp := dom.ComputeSpans(w.Before, string(w.Doc.Body))
-		w.spans = &sp
-	}
-	return *w.spans
-}
+// sourceSpans is where each element of w.Before stands in the stored source
+// it was parsed from.
+func (w *WriteCtx) sourceSpans() dom.Spans { return *w.spans }
 
 // insertTexts returns the texts to try when splicing parsed request markup
 // into stored source: the markup as sent, then the storage serialization of
@@ -646,7 +641,9 @@ func storedForm(ct string, body []byte) []byte {
 type container struct{ before, after *html.Node }
 
 func containerOf(w *WriteCtx, after, n *html.Node) container {
-	if n == nil || n.Type != html.ElementNode {
+	// Only an XML document is spliced (editSource): an HTML one is stored
+	// as its tree serializes, and has no use for a container's markup.
+	if n == nil || n.Type != html.ElementNode || !site.IsXML(w.Doc.ContentType) {
 		return container{}
 	}
 	return container{n, sameNode(w.Before, after, n)}
