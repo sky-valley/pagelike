@@ -60,6 +60,8 @@ func TestHostedParticipationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clock := &testClock{t: time.Now()}
+	h.now = clock.now
 	call := func(method, path, token, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://example.content.example"+path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -161,6 +163,7 @@ func TestHostedParticipationLifecycle(t *testing.T) {
 		t.Fatalf("removal retry: %d", w.Code)
 	}
 	revoked.Store(true)
+	clock.advance(time.Minute) // the last acceptance is remembered that long (R-HOST-2)
 	if w := call("PUT", "/data/new.html", "edge-secret", "<p>forbidden</p>", ck); w.Code != 401 {
 		t.Fatalf("logout: %d", w.Code)
 	}

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Changed:
+
+- A managed host remembers the identity authority's acceptance of a session
+  for less than a minute, and no longer asks about it on every request, every
+  second of an open stream and every event delivered to one. A logout or a
+  revocation at the authority now ends participation within 60 seconds, where
+  it was at the next request, and a participant accepted within the last
+  minute can write through an authority outage until that minute is over
+  ([0008](docs/decisions/0008-an-accepted-session-is-trusted-for-a-minute.md)).
+
 ## v0.6.0 — 2026-12-21
 
 Fixed:

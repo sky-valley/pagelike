@@ -53,6 +53,8 @@ type Server struct {
 	requests  chan struct{}
 	writes    chan struct{}
 	streams   chan struct{}
+	accepted  acceptedSessions
+	now       func() time.Time
 }
 type principalKey struct{}
 
@@ -70,7 +72,7 @@ func New(cfg Config, core *server.Server) (*Server, error) {
 	if cfg.IdentityToken == cfg.AdminToken || cfg.IdentityToken == cfg.EdgeToken {
 		return nil, errors.New("hosting credentials must be distinct")
 	}
-	h := &Server{cfg: cfg, core: core, requests: make(chan struct{}, 32), writes: make(chan struct{}, 4), streams: make(chan struct{}, 64), client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	h := &Server{cfg: cfg, core: core, requests: make(chan struct{}, 32), writes: make(chan struct{}, 4), streams: make(chan struct{}, 64), now: time.Now, client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	core.Engine.Hooks.BeforeWrite = append(core.Engine.Hooks.BeforeWrite, protectWrite)
 	core.Engine.Hooks.BeforeWrite = append(core.Engine.Hooks.BeforeWrite, recordContribution)
 	core.Engine.Hooks.GuardStore = guardStore
@@ -512,9 +514,21 @@ func (h *Server) resolve(ctx context.Context, s *site.Site, sid string) (*identi
 		h.fault("hosting: reading participant session", err)
 		return nil, 503
 	}
+	// The authority is asked again once its last acceptance is no longer
+	// remembered (R-HOST-2). The minute runs from before the question is
+	// sent: the answer is no newer than that.
+	key := acceptedSession{site: s.Name, session: remote}
+	asked := h.now()
+	if h.accepted.stands(key, asked) {
+		return pr, 200
+	}
 	statusCode := h.identity(ctx, "validate", map[string]string{"site": s.Name, "session": remote}, nil)
+	if statusCode == 401 || statusCode == 403 {
+		h.accepted.forget(key)
+	}
 	if statusCode != 200 {
 		return nil, statusCode
 	}
+	h.accepted.remember(key, asked)
 	return pr, 200
 }

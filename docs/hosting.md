@@ -16,9 +16,13 @@ development impersonation or local login. Neither credential becomes app data.
 
 The identity authority redeems a single-use site-scoped pass into a minimal
 subject and a server-only session reference. Cookies are secure, host-only,
-HttpOnly and partitioned. Authenticated requests revalidate the session reference
-with the authority. Public reads continue anonymously when the authority is
-unavailable; writes fail. The authority owns logout and revocation. No external
+HttpOnly and partitioned. Authenticated requests and open streams check the
+session reference with the authority, which owns logout and revocation. An
+acceptance is remembered for less than a minute, so a logout or a revocation
+there ends participation here within 60 seconds
+([0008](decisions/0008-an-accepted-session-is-trusted-for-a-minute.md)). Public
+reads continue anonymously when the authority is unavailable; a write fails
+once the participant's last acceptance is no longer remembered. No external
 account claims are disclosed by this protocol.
 
 Removal ends serving and participation while retaining stored documents.
