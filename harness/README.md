@@ -230,3 +230,5 @@ When an `sse_expect` fails, the failure lists every event the stream saw.
 `microdata` expectation values are `${…}`-expanded like other expectations.
 `site.settings.max_request_body_bytes` is applied after the case's files are
 uploaded, so setup is not refused by a small cap.
+`site.settings.max_streams` on a hosted case is the stream limit of the host
+the case runs against.

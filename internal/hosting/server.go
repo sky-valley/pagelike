@@ -31,7 +31,16 @@ type Config struct {
 	IdentityURL   string
 	IdentityToken string
 	FrameOrigins  []string
+	// MaxStreams is how many event streams are open at once before the next
+	// is refused; zero means DefaultMaxStreams.
+	MaxStreams int
 }
+
+// DefaultMaxStreams is the stream limit of a host that is not told one. One
+// processor delivers a write a second to this many subscribers of one
+// document, each reading it again, in well under a second, in under 200 MB
+// (docs/hosting.md).
+const DefaultMaxStreams = 1000
 
 // Installation is one complete, ordered control-plane projection. Files are
 // authored bytes (JSON base64). ExpiresAt is Unix milliseconds; zero never expires.
@@ -72,7 +81,13 @@ func New(cfg Config, core *server.Server) (*Server, error) {
 	if cfg.IdentityToken == cfg.AdminToken || cfg.IdentityToken == cfg.EdgeToken {
 		return nil, errors.New("hosting credentials must be distinct")
 	}
-	h := &Server{cfg: cfg, core: core, requests: make(chan struct{}, 32), writes: make(chan struct{}, 4), streams: make(chan struct{}, 64), now: time.Now, client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if cfg.MaxStreams < 0 {
+		return nil, errors.New("invalid stream limit")
+	}
+	if cfg.MaxStreams == 0 {
+		cfg.MaxStreams = DefaultMaxStreams
+	}
+	h := &Server{cfg: cfg, core: core, requests: make(chan struct{}, 32), writes: make(chan struct{}, 4), streams: make(chan struct{}, cfg.MaxStreams), now: time.Now, client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	core.Engine.Hooks.BeforeWrite = append(core.Engine.Hooks.BeforeWrite, protectWrite)
 	core.Engine.Hooks.BeforeWrite = append(core.Engine.Hooks.BeforeWrite, recordContribution)
 	core.Engine.Hooks.GuardStore = guardStore

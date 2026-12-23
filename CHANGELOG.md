@@ -4,6 +4,9 @@
 
 Changed:
 
+- A managed host admits 1,000 event streams at once, where it admitted 64,
+  and `PAGELIKE_MAX_STREAMS` sets another limit. Whatever proxies the host
+  needs room for as many connections ([hosting](docs/hosting.md)).
 - A managed host remembers the identity authority's acceptance of a session
   for less than a minute, and no longer asks about it on every request, every
   second of an open stream and every event delivered to one. A logout or a

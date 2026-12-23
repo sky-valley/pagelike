@@ -100,7 +100,9 @@ func setupHosted(ctx context.Context, c *Case) (_ *Env, err error) {
 			return e
 		}
 		core := server.New(server.Config{Domain: "content.example", TrustProxy: true}, reg, nil, nil)
-		handler, e = hosting.New(hosting.Config{Domain: "content.example", AdminToken: "admin", EdgeToken: "edge", IdentityToken: "identity", IdentityURL: issuer.URL, FrameOrigins: []string{"https://player.example"}}, core)
+		// site.settings.max_streams is the host's stream limit for the case.
+		maxStreams, _ := c.Site.Settings["max_streams"].(int)
+		handler, e = hosting.New(hosting.Config{Domain: "content.example", AdminToken: "admin", EdgeToken: "edge", IdentityToken: "identity", IdentityURL: issuer.URL, FrameOrigins: []string{"https://player.example"}, MaxStreams: maxStreams}, core)
 		if e != nil {
 			return e
 		}

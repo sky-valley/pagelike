@@ -40,3 +40,16 @@ that ended or expired here.
 
 Evidence: inferred from the managed hosting contract in `docs/hosting.md`.
 Cases: `HOST.identity.remembered`, `HOST.identity.revoked` (slow).
+
+## R-HOST-3 — The host refuses what it cannot carry
+
+The process serves a bounded number of requests at once, by kind: 32
+ordinary requests, four writes, and as many event streams as it is told
+(`PAGELIKE_MAX_STREAMS`, 1,000 when unset). One more of a kind is refused at
+once with 503 and `Retry-After: 1`. The kinds do not borrow from each other:
+full streams refuse no read and no write. A stream holds its place until it
+ends. A stream limit that is not a whole number of at least one stops the
+host before it serves anything.
+
+Evidence: inferred from the managed hosting contract in `docs/hosting.md`.
+Case: `HOST.limits.streams`.
