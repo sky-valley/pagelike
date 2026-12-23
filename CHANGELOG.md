@@ -14,6 +14,13 @@ Changed:
   it was at the next request, and a participant accepted within the last
   minute can write through an authority outage until that minute is over
   ([0008](docs/decisions/0008-an-accepted-session-is-trusted-for-a-minute.md)).
+- A selector write parses its document twice, once as it was stored and once
+  as it is stored now. It parsed the document five times, and six on a managed
+  host: again for the tag a precondition is checked against, for the response,
+  for the check of what a participant may store, and for the index the next
+  request reads. A write to a long document takes under half the time it took,
+  and what it answers is unchanged
+  ([performance](docs/compat/performance.md)).
 
 ## v0.6.0 — 2026-12-21
 

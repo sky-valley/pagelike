@@ -2,6 +2,7 @@ package dom
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -102,9 +103,18 @@ func (b *treeBuilder) text(s string) {
 	p.AppendChild(&html.Node{Type: html.TextNode, Data: s})
 }
 
+// tokenized is the bytes of markup BuildTree has been given.
+var tokenized atomic.Int64
+
+// Tokenized returns how many bytes of markup this process has parsed as
+// HTML. A parse costs time in proportion to its document, so tests hold a
+// request to the parses it needs by the growth of this number.
+func Tokenized() int64 { return tokenized.Load() }
+
 // BuildTree parses src with PageLove's model and returns the document node
 // and the exact source span of every element.
 func BuildTree(src string) (*html.Node, Spans) {
+	tokenized.Add(int64(len(src)))
 	b := &treeBuilder{src: src, doc: &html.Node{Type: html.DocumentNode}, spans: map[*html.Node]Span{}}
 	z := html.NewTokenizer(strings.NewReader(src))
 	off := 0

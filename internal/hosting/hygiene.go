@@ -173,11 +173,7 @@ func guardStore(w *engine.WriteCtx, path string, doc *store.Document) error {
 		if !strings.HasPrefix(doc.ContentType, "text/html") {
 			return unsafeContribution()
 		}
-		root, err := dom.Parse(doc.Body)
-		if err != nil {
-			return err
-		}
-		if err := dataHTML(root, false); err != nil {
+		if err := dataHTML(w.HTML(doc.Body), false); err != nil {
 			return err
 		}
 	}
