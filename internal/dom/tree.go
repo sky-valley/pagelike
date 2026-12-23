@@ -135,7 +135,7 @@ func BuildTree(src string) (*html.Node, Spans) {
 			}
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, _ := z.TagName()
-			n := &html.Node{Type: html.ElementNode, Data: string(name), DataAtom: atom.Lookup(name), Attr: tagAttributes(raw, len(name))}
+			n := &html.Node{Type: html.ElementNode, Data: string(name), DataAtom: atom.Lookup(name), Attr: tagAttributes(raw)}
 			b.top().AppendChild(n)
 			if tt == html.SelfClosingTagToken || voidElements[n.Data] {
 				b.spans[n] = Span{Start: start, InnerStart: end, InnerEnd: end, End: end, ExplicitEnd: true, NoContent: true}
@@ -195,11 +195,18 @@ func commentData(raw string) string {
 // tagAttributes scans the attributes of a raw start tag (after "<" and the
 // name) with the tokenizer's attribute rules, keeping unquoted values as
 // written and decoding complete references in quoted ones.
-func tagAttributes(raw string, nameLen int) []html.Attribute {
-	s := raw[1+nameLen:]
+func tagAttributes(raw string) []html.Attribute {
+	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' }
+	// The name ends in the source where the tokenizer ends it. Its length
+	// is not the length of the name the tokenizer gives, which has three
+	// bytes of U+FFFD for every NUL written.
+	end := 1
+	for end < len(raw) && !space(raw[end]) && raw[end] != '/' && raw[end] != '>' {
+		end++
+	}
+	s := raw[end:]
 	var attrs []html.Attribute
 	seen := map[string]bool{}
-	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' }
 	i := 0
 	for i < len(s) {
 		for i < len(s) && (space(s[i]) || s[i] == '/') {

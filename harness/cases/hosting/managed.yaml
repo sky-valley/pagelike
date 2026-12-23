@@ -83,3 +83,35 @@ cases:
       - restart: true
       - request: {method: GET, path: /v/two/index.html}
         expect: {status: 410}
+
+  - id: HOST.data.nul-in-tag-name
+    area: hosting
+    evidence: inferred
+    source: "docs/hosting.md: HTML data is inert, and what a managed host will not store is refused; HTML Standard §13.2.5.8 Tag name state (U+0000 NULL in a tag name is U+FFFD)"
+    live: false
+    root: true
+    hosted: true
+    actors: {alice: {}}
+    steps:
+      - publish:
+          version: one
+          generation: 1
+          participation: true
+          files:
+            index.html: '<html><body><p>Notes</p></body></html>'
+            data/list.html: '<ul id="items"></ul>'
+            rules.html: '<div itemscope itemtype="https://pagelove.org/AuthorizationRule"><meta itemprop="actor" content="users"><meta itemprop="resource" content="/data/*"><meta itemprop="method" content="POST"><meta itemprop="action" content="Allow"></div>'
+      - as: alice
+        request: {method: POST, path: /-/session, headers: {Origin: '${ORIGIN}'}, body: '{"ticket":"alice"}'}
+        expect: {status: 200}
+      - as: alice
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: "<A\0>"}
+        expect: {status: 422}
+      - as: alice
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: "<li\0 id=odd>An element of no known name</li\0>"}
+        expect: {status: 422}
+      - as: alice
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>A real contribution</li>'}
+        expect: {status: 206}
+      - request: {method: GET, path: /data/list.html}
+        expect: {status: 200, body_contains: 'A real contribution', body_not_contains: "\uFFFD"}

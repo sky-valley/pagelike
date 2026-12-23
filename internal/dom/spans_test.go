@@ -36,7 +36,8 @@ func sameSpans(src string) string {
 
 // spanSources are documents written the ways that make spans hard: omitted
 // and stray end tags, self-closed and void elements, raw text, misnesting,
-// references, comments and processing instructions.
+// references, comments and processing instructions, and a NUL in a tag's
+// name, which the tokenizer gives as three bytes for the one written.
 var spanSources = []string{
 	"",
 	"text only",
@@ -57,6 +58,9 @@ var spanSources = []string{
 	"<div><p>unclosed<span>deep",
 	"<a><b><c><d></b></a>",
 	"\u00a0<p>\u00a0</p>\n\n",
+	"<A\x00>",
+	"<ul><li\x00 id=odd class='kept'>odd</li\x00><li>next</li></ul>",
+	"<p\x00\x00 id=x>t<x\x00/>after",
 }
 
 // The engine cuts fragments by the spans BuildTree gives with a document's

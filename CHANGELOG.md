@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Fixed:
+
+- Markup with a NUL in a tag name (`<li\0 id=x>`) is read as the HTML
+  Standard reads it, the NUL as U+FFFD. A write of a tag that was nothing
+  but such a name (`<a\0>`) answered 500, and a longer one stored its
+  attributes wrongly, the first letters of the first one lost. A managed
+  host refuses a participant's element of such a name with 422, like any
+  other it will not store.
+- A write that panics is rolled back as it fails. It was rolled back only
+  once its context ended, which for a request is at once, and for a write
+  under a longer context left the site refusing writes until then.
+
 Changed:
 
 - A managed host admits 1,000 event streams at once, where it admitted 64,
