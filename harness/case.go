@@ -88,9 +88,12 @@ type Step struct {
 	SSEPause      *SSEClose   `yaml:"sse_pause"`
 	SSEResume     *SSEClose   `yaml:"sse_resume"`
 	SessionCtl    *SessionCtl `yaml:"session_control"`
-	Parallel      []Step      `yaml:"parallel"`
-	SleepMS       int         `yaml:"sleep_ms"`
-	Restart       bool        `yaml:"restart"` // local only: restart the server process state
+	// Authority (hosted only) tells the identity authority what to answer
+	// from now on, or checks what it has been asked.
+	Authority *AuthorityCtl `yaml:"authority"`
+	Parallel  []Step        `yaml:"parallel"`
+	SleepMS   int           `yaml:"sleep_ms"`
+	Restart   bool          `yaml:"restart"` // local only: restart the server process state
 	// PruneEvents (local only, capability sse-control) drops every stored
 	// stream event, as if the retention window had passed for all of them.
 	PruneEvents bool `yaml:"prune_events"`
@@ -190,6 +193,16 @@ type SSEComment struct {
 type SessionCtl struct {
 	Actor  string `yaml:"actor"`
 	Action string `yaml:"action"` // expire | invalidate
+}
+
+// AuthorityCtl controls the hosted target's identity authority: Refuse makes
+// it refuse an actor's session, Down makes every answer a failure (or ends
+// that), and Asked is how many times it must have been asked to validate
+// each named actor's session so far.
+type AuthorityCtl struct {
+	Refuse string         `yaml:"refuse"`
+	Down   *bool          `yaml:"down"`
+	Asked  map[string]int `yaml:"asked"`
 }
 
 // RepeatSpec is either an int (repeat this request step) or

@@ -354,6 +354,14 @@ func (rn *run) step(ctx context.Context, st *Step, i int) {
 		}
 	case st.SessionCtl != nil:
 		rn.sessionControl(st.SessionCtl, lbl)
+	case st.Authority != nil:
+		if rn.env.Authority == nil {
+			rn.fail("%s: target has no identity authority", lbl)
+			return
+		}
+		if err := rn.env.Authority(st.Authority); err != nil {
+			rn.fail("%s: authority: %v", lbl, err)
+		}
 	case st.SinkConfig != nil:
 		rn.sinkConfig(st.SinkConfig, lbl)
 	case st.SinkExpect != nil:

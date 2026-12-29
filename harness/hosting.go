@@ -53,6 +53,9 @@ func setupHosted(ctx context.Context, c *Case) (_ *Env, err error) {
 	}()
 	var mu sync.Mutex
 	used := map[string]bool{}
+	refused := map[string]bool{}
+	asked := map[string]int{}
+	down := false
 	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer identity" {
 			w.WriteHeader(401)
@@ -65,6 +68,13 @@ func setupHosted(ctx context.Context, c *Case) (_ *Env, err error) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path != "/redeem" {
+			asked[in["session"]]++
+		}
+		if down {
+			w.WriteHeader(503)
+			return
+		}
 		if r.URL.Path == "/redeem" {
 			actor, ok := c.Actors[in["ticket"]]
 			if !ok || used[in["ticket"]] {
@@ -75,7 +85,7 @@ func setupHosted(ctx context.Context, c *Case) (_ *Env, err error) {
 			json.NewEncoder(w).Encode(map[string]any{"subject": in["ticket"], "session": in["ticket"], "expiresAt": time.Now().Add(time.Hour).UnixMilli(), "moderator": len(actor.Roles) > 0 && actor.Roles[0] == "moderator"})
 			return
 		}
-		if !used[in["session"]] {
+		if !used[in["session"]] || refused[in["session"]] {
 			w.WriteHeader(401)
 			return
 		}
@@ -90,7 +100,9 @@ func setupHosted(ctx context.Context, c *Case) (_ *Env, err error) {
 			return e
 		}
 		core := server.New(server.Config{Domain: "content.example", TrustProxy: true}, reg, nil, nil)
-		handler, e = hosting.New(hosting.Config{Domain: "content.example", AdminToken: "admin", EdgeToken: "edge", IdentityToken: "identity", IdentityURL: issuer.URL, FrameOrigins: []string{"https://player.example"}}, core)
+		// site.settings.max_streams is the host's stream limit for the case.
+		maxStreams, _ := c.Site.Settings["max_streams"].(int)
+		handler, e = hosting.New(hosting.Config{Domain: "content.example", AdminToken: "admin", EdgeToken: "edge", IdentityToken: "identity", IdentityURL: issuer.URL, FrameOrigins: []string{"https://player.example"}, MaxStreams: maxStreams}, core)
 		if e != nil {
 			return e
 		}
@@ -125,6 +137,22 @@ func setupHosted(ctx context.Context, c *Case) (_ *Env, err error) {
 		return nil
 	}
 	env.Restart = func() error { reg.Close(); return open() }
+	env.Authority = func(x *AuthorityCtl) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if x.Refuse != "" {
+			refused[x.Refuse] = true
+		}
+		if x.Down != nil {
+			down = *x.Down
+		}
+		for actor, want := range x.Asked {
+			if asked[actor] != want {
+				return fmt.Errorf("asked to validate %s's session %d times, want %d", actor, asked[actor], want)
+			}
+		}
+		return nil
+	}
 	hostedCleanup.Store(env, cleanup)
 	return env, nil
 }

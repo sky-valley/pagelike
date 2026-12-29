@@ -181,6 +181,18 @@ func (ix *Index) Get(ctx context.Context) (*Snapshot, error) {
 	return ix.view(ctx, snap, version)
 }
 
+// Parsed gives the index the parse a write made of the HTML document it has
+// just committed, so that the next snapshot does not parse the document
+// again: it takes the parse while d is still what is stored at its path.
+// root is the tree of d's bytes, and nothing changes it from here on.
+func (s *Site) Parsed(d *store.Document, root *html.Node) {
+	pd := &ParsedDoc{Path: d.Path, Version: d.Version, ETag: d.ETag, Type: d.ContentType, Root: root, Items: microdata.AllItems(root)}
+	ix := s.index
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	ix.docs[d.Path] = pd
+}
+
 // Composition sees one authored version in includes, bindings and host queries.
 // Its policy, schema and reactions still come from current authored rules.
 func (ix *Index) view(ctx context.Context, current *Snapshot, version string) (*Snapshot, error) {

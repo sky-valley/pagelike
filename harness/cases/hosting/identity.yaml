@@ -17,3 +17,92 @@ cases:
         expect: {status: 200, headers: {Cache-Control: no-store}, body_contains: ['pagelike:identity', 'identity, participate']}
       - request: {method: GET, path: /-/me}
         expect: {status: 200, body_contains: '"authenticated":false'}
+
+  - id: HOST.identity.remembered
+    area: hosting
+    evidence: inferred
+    source: "docs/spec/hosting.md R-HOST-2: an acceptance is remembered for less than a minute; a failure is never remembered"
+    live: false
+    root: true
+    hosted: true
+    actors: {alice: {}, bob: {}}
+    steps:
+      - publish:
+          version: one
+          generation: 1
+          participation: true
+          files:
+            index.html: '<p>Anyone may read.</p>'
+            data/list.html: '<ul id="items"></ul>'
+            rules.html: '<div itemscope itemtype="https://pagelove.org/AuthorizationRule"><meta itemprop="actor" content="users"><meta itemprop="resource" content="/data/*"><meta itemprop="method" content="POST"><meta itemprop="action" content="Allow"></div>'
+      - as: alice
+        request: {method: POST, path: /-/session, headers: {Origin: '${ORIGIN}'}, body: '{"ticket":"alice"}'}
+        expect: {status: 200}
+      - as: bob
+        request: {method: POST, path: /-/session, headers: {Origin: '${ORIGIN}'}, body: '{"ticket":"bob"}'}
+        expect: {status: 200}
+      - as: alice
+        request: {method: GET, path: /-/me}
+        expect: {status: 200, body_contains: '"authenticated":true'}
+      - as: alice
+        repeat: 3
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>From Alice</li>'}
+        expect: {status: 206}
+      - authority: {asked: {alice: 1}}
+      - name: an outage goes unnoticed while the acceptance is remembered
+        authority: {down: true}
+      - as: alice
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>Through the outage</li>'}
+        expect: {status: 206}
+      - name: a failure is not remembered
+        as: bob
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>Not yet</li>'}
+        expect: {status: 503}
+      - as: bob
+        request: {method: GET, path: /index.html}
+        expect: {status: 200, body_contains: 'Anyone may read.'}
+      - authority: {down: false}
+      - as: bob
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>From Bob</li>'}
+        expect: {status: 206}
+      - authority: {asked: {alice: 1, bob: 3}}
+
+  - id: HOST.identity.revoked
+    area: hosting
+    evidence: inferred
+    source: "docs/spec/hosting.md R-HOST-2: a revocation at the authority ends participation within 60 seconds, and an open stream at its first check after that"
+    requires: [slow]
+    live: false
+    root: true
+    hosted: true
+    actors: {alice: {}}
+    steps:
+      - publish:
+          version: one
+          generation: 1
+          participation: true
+          files:
+            index.html: '<p>Anyone may read.</p>'
+            data/list.html: '<ul id="items"></ul>'
+            rules.html: '<div itemscope itemtype="https://pagelove.org/AuthorizationRule"><meta itemprop="actor" content="users"><meta itemprop="resource" content="/data/*"><meta itemprop="method" content="GET"><meta itemprop="method" content="POST"><meta itemprop="action" content="Allow"></div>'
+      - as: alice
+        request: {method: POST, path: /-/session, headers: {Origin: '${ORIGIN}'}, body: '{"ticket":"alice"}'}
+        expect: {status: 200}
+      - as: alice
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>Signed in</li>'}
+        expect: {status: 206}
+      - sse_open: {name: hers, path: /data/list.html, as: alice}
+      - authority: {refuse: alice}
+      - name: the acceptance of a moment ago still stands
+        as: alice
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>Within the minute</li>'}
+        expect: {status: 206}
+      - sleep_ms: 61000
+      - sse_expect_closed: {name: hers, within_ms: 3000}
+      - as: alice
+        request: {method: POST, path: /data/list.html, headers: {Origin: '${ORIGIN}', Content-Type: text/html, Range: 'selector=#items'}, body: '<li>Signed out</li>'}
+        expect: {status: 401}
+      - as: alice
+        request: {method: GET, path: /-/me}
+        expect: {status: 200, body_contains: '"authenticated":false'}
+      - authority: {asked: {alice: 4}}

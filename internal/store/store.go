@@ -573,14 +573,18 @@ func (s *Site) Update(ctx context.Context, fn func(*Tx) error) ([]Event, error) 
 	if err != nil {
 		return nil, err
 	}
+	// However fn ends, by a panic too, the transaction ends with it. Left
+	// open it keeps the site's write lock until ctx is cancelled, and under
+	// a ctx that outlives the write, a scheduled Trigger's or a command's,
+	// every later write waits out the lock and fails. After the commit this
+	// does nothing.
+	defer sqltx.Rollback()
 	t := &Tx{tx: sqltx, now: time.Now().UnixMilli(), touched: map[string]bool{}}
 	if err := fn(t); err != nil {
-		sqltx.Rollback()
 		return nil, err
 	}
 	if len(t.touched) > 0 {
 		if _, err := sqltx.Exec(`UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key='generation'`); err != nil {
-			sqltx.Rollback()
 			return nil, err
 		}
 	}

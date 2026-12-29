@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,20 @@ import (
 	"github.com/sky-valley/pagelike/internal/site"
 )
 
+// hostConfig reads the managed host's configuration from the environment
+// (docs/hosting.md).
+func hostConfig() (hosting.Config, error) {
+	cfg := hosting.Config{Domain: os.Getenv("PAGELIKE_DOMAIN"), AdminToken: os.Getenv("PAGELIKE_ADMIN_TOKEN"), EdgeToken: os.Getenv("PAGELIKE_EDGE_TOKEN"), IdentityURL: os.Getenv("PAGELIKE_IDENTITY_URL"), IdentityToken: os.Getenv("PAGELIKE_IDENTITY_TOKEN"), FrameOrigins: strings.Fields(os.Getenv("PAGELIKE_FRAME_ORIGINS"))}
+	if v := os.Getenv("PAGELIKE_MAX_STREAMS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return cfg, errors.New("PAGELIKE_MAX_STREAMS must be a whole number of at least 1")
+		}
+		cfg.MaxStreams = n
+	}
+	return cfg, nil
+}
+
 func cmdHost(args []string) error {
 	fs := flag.NewFlagSet("host", flag.ContinueOnError)
 	data := fs.String("data", defaultData(), "durable data directory")
@@ -29,13 +44,16 @@ func cmdHost(args []string) error {
 	if err := server.CheckListen(*listen, true); err != nil {
 		return errors.New("host requires a loopback listener behind an authenticated TLS edge")
 	}
+	cfg, err := hostConfig()
+	if err != nil {
+		return err
+	}
 	reg, err := site.NewRegistry(*data)
 	if err != nil {
 		return err
 	}
 	defer reg.Close()
 	log := newLogger(slog.LevelInfo)
-	cfg := hosting.Config{Domain: os.Getenv("PAGELIKE_DOMAIN"), AdminToken: os.Getenv("PAGELIKE_ADMIN_TOKEN"), EdgeToken: os.Getenv("PAGELIKE_EDGE_TOKEN"), IdentityURL: os.Getenv("PAGELIKE_IDENTITY_URL"), IdentityToken: os.Getenv("PAGELIKE_IDENTITY_TOKEN"), FrameOrigins: strings.Fields(os.Getenv("PAGELIKE_FRAME_ORIGINS"))}
 	core := server.New(server.Config{Domain: cfg.Domain, TrustProxy: true}, reg, nil, log)
 	handler, err := hosting.New(cfg, core)
 	if err != nil {

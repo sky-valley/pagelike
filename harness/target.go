@@ -54,6 +54,8 @@ type Env struct {
 	// PruneEvents drops every stored stream event of the case's site
 	// (local only), standing in for the retention window passing.
 	PruneEvents func() error
+	// Authority controls and inspects the identity authority (hosted only).
+	Authority func(*AuthorityCtl) error
 }
 
 // Target prepares environments.

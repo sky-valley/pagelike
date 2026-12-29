@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { state } from '../lib/pagelike.mjs';
 
 test('managed iframe restores a returning person on another device without another contribution', async ({ browser }) => {
+  test.setTimeout(150_000); // the revocation at the end takes up to a minute to reach the host
   const data = await mkdtemp(join(tmpdir(), 'pagelike-host-browser-'));
   const used = new Set();
   let signedIn = true, revoked = false, proc;
@@ -99,7 +100,9 @@ test('managed iframe restores a returning person on another device without anoth
     await content.evaluate(()=>localStorage.setItem('local-play','works'));
     expect(await content.evaluate(()=>localStorage.getItem('local-play'))).toBe('works');
     revoked=true;
-    expect(await content.evaluate(()=>pagelike.identity())).toBeNull();
+    // The host remembers the authority's acceptance for less than a minute,
+    // so the revocation ends participation here within 60 seconds (R-HOST-2).
+    await expect.poll(()=>content.evaluate(()=>pagelike.identity()),{timeout:65_000,intervals:[2_000]}).toBeNull();
     expect(await content.evaluate(()=>fetch('/data/lights.html',{method:'POST',headers:{'Content-Type':'text/html',Range:'selector=#lights'},body:'<li>Late</li>'}).then(r=>r.status))).toBe(401);
     expect(await content.evaluate(()=>fetch('/data/lights.html').then(r=>r.text()))).toContain('A light');
   } finally {

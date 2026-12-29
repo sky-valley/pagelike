@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bytes"
+
 	"golang.org/x/net/html"
 
 	"github.com/sky-valley/pagelike/internal/dom"
@@ -84,23 +86,49 @@ func (w *WriteCtx) currentTag(n *html.Node) string {
 	return FragmentETag(w.servedBefore(n), w.version())
 }
 
+// parsedHTML is one parse of the bytes of an HTML document: its tree and
+// where each element stands in the bytes. Everything that reads the document
+// during a write reads this parse, and the index keeps it once the write is
+// committed, so nothing may change the tree.
+type parsedHTML struct {
+	body  []byte
+	root  *html.Node
+	spans dom.Spans
+	doc   *store.Document // the stored document these are the bytes of, once it is stored
+}
+
+// parse parses the bytes of an HTML document, or returns the parse this
+// write already made of the same bytes: what a hook vets before the
+// document is stored is what the response quotes after.
+func (w *WriteCtx) parse(body []byte) *parsedHTML {
+	if p := w.parsed; p != nil && bytes.Equal(p.body, body) {
+		return p
+	}
+	root, sp := dom.BuildTree(string(body))
+	w.parsed = &parsedHTML{body: body, root: root, spans: sp}
+	return w.parsed
+}
+
+// HTML returns the tree of an HTML document's bytes, for a hook that reads
+// the document a write is about to store (Hooks.GuardStore). The write
+// shares the tree: the hook must not change it.
+func (w *WriteCtx) HTML(body []byte) *html.Node { return w.parse(body).root }
+
 // servedAfter re-reads a just-stored document and returns a function giving
 // the served markup, in the stored document, of nodes of after (the tree
 // the write produced, which the stored document re-parses to).
-func servedAfter(stored *store.Document, after *html.Node) func(*html.Node) string {
+func (w *WriteCtx) servedAfter(stored *store.Document, after *html.Node) func(*html.Node) string {
 	if stored == nil || site.IsXML(stored.ContentType) {
 		return dom.OuterHTML
 	}
-	root, err := dom.Parse(stored.Body)
-	if err != nil {
-		return dom.OuterHTML
-	}
-	view := newDocView(root, stored)
+	p := w.parse(stored.Body)
+	p.doc = stored
+	view := &docView{root: p.root, src: stored.Body, spans: &p.spans}
 	return func(n *html.Node) string {
 		if n.Type != html.ElementNode {
 			return dom.OuterHTML(n)
 		}
-		m := correspondingNode(after, root, n)
+		m := correspondingNode(after, p.root, n)
 		if m == nil || m.Type != html.ElementNode || m.Data != n.Data {
 			return dom.OuterHTML(n)
 		}

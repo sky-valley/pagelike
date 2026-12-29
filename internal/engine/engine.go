@@ -16,6 +16,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"mime"
@@ -226,9 +227,10 @@ type WriteCtx struct {
 	// write-through's event reports it (live 2026-09-28).
 	ViaSelector string
 
-	spans      *dom.Spans // source spans of Before in Doc.Body (lazily computed for HTML)
-	sideEffect bool       // a write made on behalf of another (Apply)
-	cascade    bool       // a schema cascade: announced like the request itself
+	spans      *dom.Spans  // source spans of Before in Doc.Body
+	parsed     *parsedHTML // the HTML this write is storing, parsed once (parse)
+	sideEffect bool        // a write made on behalf of another (Apply)
+	cascade    bool        // a schema cascade: announced like the request itself
 	// Composition (compose_hooks.go): a write routed from a composed page
 	// was authorized against that page (preauth); locate pins the target
 	// resolved in the composed view.
@@ -439,8 +441,9 @@ func (e *Engine) Write(ctx context.Context, s *site.Site, op *Op) (*Result, erro
 		return nil, err
 	}
 	var res *Result
+	var w *WriteCtx
 	events, err := s.Store.Update(ctx, func(tx *store.Tx) error {
-		w := &WriteCtx{Site: s, Snap: snap, Tx: tx, Op: op, Engine: e}
+		w = &WriteCtx{Site: s, Snap: snap, Tx: tx, Op: op, Engine: e}
 		r, err := e.apply(ctx, w)
 		if err != nil {
 			return err
@@ -450,6 +453,11 @@ func (e *Engine) Write(ctx context.Context, s *site.Site, op *Op) (*Result, erro
 	})
 	if err != nil {
 		return nil, err
+	}
+	if p := w.parsed; p != nil && htmlDocument(p.doc) {
+		// The document is committed and parsed: the index need not parse
+		// it again for the next request.
+		s.Parsed(p.doc, p.root)
 	}
 	res.Events = events
 	publish(s, snap, events)
@@ -531,7 +539,10 @@ func (e *Engine) apply(ctx context.Context, w *WriteCtx) (*Result, error) {
 				w.Before, w.spans = root, &sp
 			}
 		} else {
-			w.Before, _ = dom.Parse(doc.Body)
+			// So does the HTML one: the spans a precondition's tag and the
+			// response are cut by come with the tree.
+			root, sp := dom.BuildTree(string(doc.Body))
+			w.Before, w.spans = root, &sp
 		}
 	}
 	if res, done, err := e.composeWrite(ctx, w); done {
@@ -675,6 +686,9 @@ func (e *Engine) put(w *WriteCtx, nd *store.Document) (*store.Document, error) {
 	stored, err := w.Tx.Put(nd)
 	if err != nil {
 		return nil, err
+	}
+	if p := w.parsed; p != nil && bytes.Equal(p.body, stored.Body) {
+		p.doc = stored // what the hook had parsed is now stored
 	}
 	if w.Op.Plane == Authoring {
 		if err := w.Tx.PutAuthored(stored); err != nil {

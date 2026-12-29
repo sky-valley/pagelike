@@ -165,7 +165,7 @@ func (e *Engine) move(ctx context.Context, w *WriteCtx) (*Result, error) {
 	}
 	// The ETag is the moved element's, as a GET of it returns straight
 	// after the move (docs 2026-11-23, superseding the document's tag).
-	moved := servedAfter(stored, after)(s2)
+	moved := w.servedAfter(stored, after)(s2)
 	res := &Result{Status: http.StatusNoContent, Header: http.Header{}}
 	writeHeaders(res.Header, stored)
 	res.Header.Set("ETag", FragmentETag(moved, stored.Version))
