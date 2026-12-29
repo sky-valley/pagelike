@@ -33,6 +33,11 @@ Changed:
   request reads. A write to a long document takes under half the time it took,
   and what it answers is unchanged
   ([performance](docs/compat/performance.md)).
+- Built with Go 1.27.5, with golang.org/x/net 0.64.0 and golang.org/x/crypto
+  0.60.0. Go 1.27.5 fixes six vulnerabilities in the standard library code
+  pagelike calls (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049,
+  GO-2026-7051 and GO-2026-7052); `govulncheck` finds none left. No source
+  changed for it.
 
 ## v0.6.0 — 2026-12-21
 
