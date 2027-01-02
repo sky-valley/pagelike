@@ -348,6 +348,28 @@ func TestZeroRoleRootDelegator(t *testing.T) {
 	}
 }
 
+func TestDelegatedInviteInheritance(t *testing.T) {
+	u, ctx := newUsers(t), t.Context()
+	_, parent := mint(t, u, CredentialOptions{Sub: "inh-lead", DepthRemaining: 1, Sponsor: "owner", MaxActiveChildren: 2, MaxInvitesHour: 2,
+		Roles: []string{"read"}, Methods: []string{"GET"}, Resources: []string{"/work/*"}, TTL: 2 * time.Hour})
+	by := Approver{Sub: parent.Sub, CredentialID: parent.ID, Delegator: true}
+	a := Admission{Mode: "invite-only", GlobCovers: func(p, c string) bool {
+		return strings.HasSuffix(p, "/*") && strings.HasPrefix(c, strings.TrimSuffix(p, "*"))
+	}}
+	inv, _, err := u.CreateInvite(ctx, a, by, CredentialOptions{}, 1, 0)
+	if err != nil {
+		t.Fatalf("inherit invite: %v", err)
+	}
+	if !slices.Equal(inv.Grant.Roles, []string{"read"}) || !slices.Equal(inv.Grant.Resources, []string{"/work/*"}) || !slices.Equal(inv.Grant.Methods, []string{"GET"}) {
+		t.Fatalf("unexpected inherited grant: %+v", inv.Grant)
+	}
+	// Explicit empty roles still drops roles without inheriting.
+	dropped, _, err := u.CreateInvite(ctx, a, by, CredentialOptions{Roles: []string{}}, 1, 0)
+	if err != nil || len(dropped.Grant.Roles) != 0 {
+		t.Fatalf("explicit empty roles: %v %+v", err, dropped)
+	}
+}
+
 func TestDelegationLimits(t *testing.T) {
 	u, ctx := newUsers(t), t.Context()
 	_, parent := mint(t, u, CredentialOptions{Sub: "coordinator", DepthRemaining: 2, Sponsor: "owner", MaxActiveChildren: 1, MaxInvitesHour: 2,
@@ -358,9 +380,9 @@ func TestDelegationLimits(t *testing.T) {
 	}}
 	g := CredentialOptions{Roles: []string{"read"}, Methods: []string{"GET"}, Resources: []string{"/work/a.html"}, TTL: time.Hour}
 	for _, widen := range []func(*CredentialOptions){
-		func(o *CredentialOptions) { o.Roles = []string{"admin"} }, func(o *CredentialOptions) { o.Resources = nil },
+		func(o *CredentialOptions) { o.Roles = []string{"admin"} }, func(o *CredentialOptions) { o.Resources = []string{} },
 		func(o *CredentialOptions) { o.Resources = []string{"/work-extra/*"} }, func(o *CredentialOptions) { o.Methods = []string{"*"} },
-		func(o *CredentialOptions) { o.Methods = nil }, func(o *CredentialOptions) { o.TTL = 3 * time.Hour }, func(o *CredentialOptions) { o.TTL = 25 * time.Hour },
+		func(o *CredentialOptions) { o.Methods = []string{} }, func(o *CredentialOptions) { o.TTL = 3 * time.Hour }, func(o *CredentialOptions) { o.TTL = 25 * time.Hour },
 		func(o *CredentialOptions) { o.DepthRemaining = 2 },
 	} {
 		bad := g

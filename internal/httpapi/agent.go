@@ -329,11 +329,20 @@ func decideAgentKnock(w http.ResponseWriter, r *http.Request, rc *reqCtx, route 
 	return nil
 }
 
+const inviteGrantHint = "invalid invite request; accepted fields: sub, requested_sub, roles, resources, methods, ttl, worker_ttl, invite_ttl, uses, max_depth, max_active_children, max_invites_hour, label (grants cannot exceed caller scope or TTL limits)"
+
+func inviteGrantErr(err error) error {
+	if errors.Is(err, identity.ErrGrant) {
+		return errdoc.New(400, "InvalidGrant", inviteGrantHint)
+	}
+	return err
+}
+
 func issueAgentInvite(w http.ResponseWriter, r *http.Request, rc *reqCtx, by identity.Approver, a identity.Admission) error {
 	ctx, u := r.Context(), rc.site.Users
 	in, err := readAgentInput(w, r)
 	if err != nil {
-		return err
+		return inviteGrantErr(err)
 	}
 	if in.WorkerTTL != "" {
 		if in.InviteTTL == "" {
@@ -343,22 +352,22 @@ func issueAgentInvite(w http.ResponseWriter, r *http.Request, rc *reqCtx, by ide
 	}
 	grant, err := in.grant()
 	if err != nil {
-		return err
+		return inviteGrantErr(err)
 	}
 	ttl, err := durationInput(in.InviteTTL)
 	if err != nil {
-		return err
+		return inviteGrantErr(err)
 	}
 	uses := 1
 	if in.Uses != nil {
 		uses = *in.Uses
 		if uses < 1 {
-			return identity.ErrGrant
+			return inviteGrantErr(identity.ErrGrant)
 		}
 	}
 	v, token, err := u.CreateInvite(ctx, a, by, grant, uses, ttl)
 	if err != nil {
-		return err
+		return inviteGrantErr(err)
 	}
 	item := grantItem(v.Grant)
 	item["id"], item["invite_token"], item["expires_at"], item["uses_remaining"] = v.ID, token, agentTime(v.ExpiresMS), v.UsesRemaining
