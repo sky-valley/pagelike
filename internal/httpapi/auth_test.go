@@ -484,3 +484,100 @@ func decode(t *testing.T, s string) map[string]any {
 	}
 	return out
 }
+
+// A browser that met this site before it stopped marking plain-HTTP
+// localhost cookies Secure still holds a __Host-session cookie, for up to a
+// year, and sends it beside the pagelike_session a sign-in now writes. The
+// cookie the server writes is the one it reads, or that sign-in never takes.
+func TestStaleSecureCookieDoesNotShadowTheSession(t *testing.T) {
+	f := newFixture(t, site.Settings{})
+	if err := f.site.Users.Upsert(context.Background(), identity.User{Sub: "alice"}, "pw"); err != nil {
+		t.Fatal(err)
+	}
+	stale := identity.NewSessionID()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	send := func(method, path string, form url.Values, cookies map[string]string) *http.Response {
+		t.Helper()
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, _ := http.NewRequest(method, f.ts.URL+path, body)
+		req.Host = "t.localhost"
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		for _, name := range []string{identity.CookieSecure, identity.CookieInsecure} {
+			if v := cookies[name]; v != "" {
+				req.AddCookie(&http.Cookie{Name: name, Value: v})
+			}
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	jar := map[string]string{identity.CookieSecure: stale}
+
+	// The stale cookie alone still names the visitor: no new cookie is set.
+	res := send("GET", "/-pagelike/whoami", nil, jar)
+	res.Body.Close()
+	if cks := res.Cookies(); len(cks) != 0 {
+		t.Fatalf("a visitor with a stale %s cookie got another: %+v", identity.CookieSecure, cks)
+	}
+
+	res = send("POST", "/auth/login", url.Values{"username": {"alice"}, "password": {"pw"}}, jar)
+	res.Body.Close()
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("login status = %d, want 303", res.StatusCode)
+	}
+	for _, c := range res.Cookies() {
+		jar[c.Name] = c.Value
+	}
+	if jar[identity.CookieInsecure] == "" || jar[identity.CookieSecure] != stale {
+		t.Fatalf("after sign-in the browser holds %v", jar)
+	}
+	res = send("GET", "/-pagelike/whoami", nil, jar)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if got := decode(t, string(body)); got["authenticated"] != true || got["sub"] != "alice" {
+		t.Fatalf("signed in, but the stale cookie was read instead: %v", got)
+	}
+
+	// Signing out is told apart the same way.
+	res = send("POST", "/auth/logout", url.Values{}, jar)
+	res.Body.Close()
+	for _, c := range res.Cookies() {
+		jar[c.Name] = c.Value
+	}
+	res = send("GET", "/-pagelike/whoami", nil, jar)
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if got := decode(t, string(body)); got["authenticated"] != false {
+		t.Fatalf("signed out, but still: %v", got)
+	}
+}
+
+// A site embedded in another site's frame needs SameSite=None, which a
+// browser takes only with Secure. Browsers count plain-HTTP localhost as
+// secure enough for that, so a partitioned site keeps its Secure cookie
+// there: without it, signing in inside a frame on a developer's machine
+// does nothing.
+func TestPartitionedSiteKeepsItsSecureCookieOnLocalhost(t *testing.T) {
+	f := newFixture(t, site.Settings{Cookies: "partitioned"})
+	for _, host := range []string{"t.localhost", "t.localhost:8787"} {
+		req, _ := http.NewRequest("GET", f.ts.URL+"/-pagelike/whoami", nil)
+		req.Host = host
+		res, err := f.ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		cks := res.Cookies()
+		if len(cks) != 1 || cks[0].Name != identity.CookieSecure || !cks[0].Secure || !cks[0].Partitioned ||
+			cks[0].SameSite != http.SameSiteNoneMode || !cks[0].HttpOnly || cks[0].Path != "/" || cks[0].Domain != "" {
+			t.Errorf("%s: partitioned site over plain HTTP: cookies = %+v", host, cks)
+		}
+	}
+}

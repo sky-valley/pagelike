@@ -305,7 +305,8 @@ type CookiePolicy struct {
 	// Name overrides the cookie name (default CookieSecure on secure
 	// origins, CookieInsecure otherwise).
 	Name string
-	// Secure marks the cookie Secure (TLS origins).
+	// Secure marks the cookie Secure (TLS origins, and a partitioned site
+	// on plain-HTTP localhost).
 	Secure bool
 	// Partitioned selects SameSite=None; Partitioned (for sites embedded in
 	// other sites' frames) instead of the default SameSite=Lax.
@@ -322,13 +323,13 @@ func (c CookiePolicy) name() string {
 	return CookieInsecure
 }
 
-// SessionCookie reads the session id from a request, trying the policy's
-// cookie name and then the default names.
+// SessionCookie reads the session id from a request: the cookie this policy
+// writes first, then the default names. A browser can hold both default
+// cookies for one host (a site reached over HTTPS and over plain HTTP, or a
+// localhost site from before its plain-HTTP cookie stopped being Secure),
+// and the one written here is the one that follows a sign-in or a sign-out.
 func (c CookiePolicy) SessionCookie(r *http.Request) string {
-	for _, name := range []string{c.Name, CookieSecure, CookieInsecure} {
-		if name == "" {
-			continue
-		}
+	for _, name := range []string{c.name(), CookieSecure, CookieInsecure} {
 		if ck, err := r.Cookie(name); err == nil && ck.Value != "" && len(ck.Value) <= 128 {
 			return ck.Value
 		}

@@ -576,6 +576,11 @@ func hostOnly(h string) string {
 	return h
 }
 
+func isLocalhostName(h string) bool {
+	h = strings.ToLower(h)
+	return h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "127.0.0.1" || h == "::1"
+}
+
 func isLoopback(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
