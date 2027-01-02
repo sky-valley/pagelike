@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.8.0 — 2027-01-02
+
+Added:
+
+- `pagelike import --site NAME --in DIR --raw [--create]` loads a plain
+  directory of HTML, CSS, JavaScript and other files into an empty site, with
+  no `pagelike-export.json` and no running server. Every file is stored as a
+  WebDAV `PUT` of it would be, with the same type, stored form and tag, and is
+  both the live document and the authored baseline. Dotfiles and dot
+  directories (`.git`) are skipped, and a symbolic link inside the directory
+  is refused. An import with `--create` that fails removes the site it
+  created, with or without `--raw`.
+
+Changed:
+
+- Over plain HTTP a site's session cookie is `pagelike_session` without
+  `Secure`, on `localhost` and `*.localhost` too. There it was `__Host-session`
+  with `Secure`, which a browser sends back to `http://*.localhost` and curl,
+  Go's cookie jar and Python's `requests` do not (RFC 6265 §5.4), so their
+  every request after a sign-in was a stranger's. A site with
+  `--cookies partitioned` keeps the `Secure` cookie on localhost, since
+  `SameSite=None` needs it and a site framed by another site cannot sign
+  anyone in without it. A site reads the cookie it writes before any other,
+  so a `__Host-session` cookie a browser still holds from before does not
+  hide a new sign-in. HTTPS, and a managed host, are unchanged
+  ([identity](docs/identity.md)).
+- A processor that replaces the body of a `4xx` response that stays `4xx`
+  keeps the response's `ETag` and `Content-Range`. They were removed with
+  every replaced body, which is right for a `2xx` (they described the bytes
+  replaced) and wrong for a `412`, whose `ETag` is the stored target's and is
+  what a client retries its conditional write with, and for a `416`. A body
+  replaced on any other response, or on one a processor moves into or out of
+  `4xx`, still loses both ([R-REACT-44](docs/spec/reacting.md)).
+
 ## v0.7.0 — 2026-12-29
 
 Fixed:
