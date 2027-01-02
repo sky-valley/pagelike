@@ -215,3 +215,259 @@ cases:
         as: anonymous
         request: {method: GET, path: "${P}/q9/doc.html"}
         expect: {status: [200, 422, 500]}
+  - id: sessel.probe-0102.root-boundary
+    title: "Probe: where the root-matching rule stops (built with new, cloned, a child handle, several top-level elements, lists, from)"
+    feature: sub-select
+    live: true
+    source: "probe 2027-01-02"
+    notes: >-
+      Follows sessel.probe-0102.root-in-trigger, where PageLove matched the root of Document.parse and
+      Element.fromString values and of nothing read from storage. These ask whether the rule is "parsed from a
+      string" or "any constructed root", and what the neighbouring forms do.
+    site:
+      settings: {default_get: allow}
+      rules:
+        - {actor: "*", resource: "${P}/*", method: [GET, HEAD, PUT], action: Allow}
+      files:
+        - path: "${P}/b1/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b1</p></body></html>
+        - path: "${P}/b2/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b2</p></body></html>
+        - path: "${P}/b3/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b3</p></body></html>
+        - path: "${P}/b4/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b4</p></body></html>
+        - path: "${P}/b5/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b5</p></body></html>
+        - path: "${P}/b6/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b6</p></body></html>
+        - path: "${P}/b7/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b7</p></body></html>
+        - path: "${P}/b8/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b8</p></body></html>
+        - path: "${P}/b9/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b9</p></body></html>
+        - path: "${P}/b10/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b10</p></body></html>
+        - path: "${P}/b11/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b11</p></body></html>
+        - path: "${P}/b12/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><p>b12</p></body></html>
+    steps:
+      - name: install one answering trigger per directory
+        as: anonymous
+        request:
+          method: PUT
+          path: "${P}/r/triggers.html"
+          headers: {Content-Type: text/html}
+          body: |
+            <!DOCTYPE html>
+            <html><body>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b1/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = new div.card { new p { "Hello" } };
+                  throw new HTTPResponse { status: 422, message: "ANS b1 " + d.${.card}.count().String() + "," + d.${div}.count().String() + "," + d.${*}.count().String() + "," + d.${p}.count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b2/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>").clone();
+                  throw new HTTPResponse { status: 422, message: "ANS b2 " + d.${.card}.count().String() + "," + d.${*}.count().String() + "," + d.${p}.count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b3/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let k = Document.parse("<div><p class='x'><b>t</b></p></div>").children().first();
+                  throw new HTTPResponse { status: 422, message: "ANS b3 " + k.${.x}.count().String() + "," + k.${p}.count().String() + "," + k.${*}.count().String() + "," + k.${b}.count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b4/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<p class='a'>a</p><p>b</p>");
+                  throw new HTTPResponse { status: 422, message: "ANS b4 " + d.${p}.count().String() + "," + d.${.a}.count().String() + "," + d.${*}.count().String() + "," + d.${body}.count().String() + "," + d.children().count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b5/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>");
+                  throw new HTTPResponse { status: 422, message: "ANS b5 " + d.${> p}.count().String() + "," + d.${> div}.count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b6/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>");
+                  throw new HTTPResponse { status: 422, message: "ANS b6 " + d.${:root}.count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b7/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>");
+                  let r = d.${.card}.first();
+                  throw new HTTPResponse { status: 422, message: "ANS b7 " + r.${.card}.count().String() + "," + r.${p}.count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b8/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>");
+                  throw new HTTPResponse { status: 422, message: "ANS b8 " + [d].${.card}.count().String() + "," + [d].${p}.count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b9/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>");
+                  throw new HTTPResponse { status: 422, message: "ANS b9 " + (${.card} from d).count().String() + "," + (${p} from d).count().String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b10/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>");
+                  throw new HTTPResponse { status: 422, message: "ANS b10 " + (d.parent() == null).String() }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b11/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("<div class='card'><p>Hello</p></div>");
+                  d.replaceWith(new p {});
+                  throw new HTTPResponse { status: 422, message: "ANS b11 replaced" }
+                </script>
+              </div>
+            </div>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/b12/*">
+              <meta itemprop="method" content="GET">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let d = Document.parse("hello <p class='a'>a</p>");
+                  throw new HTTPResponse { status: 422, message: "ANS b12 " + d.${p}.count().String() + "," + d.${*}.count().String() + "," + d.children().count().String() }
+                </script>
+              </div>
+            </div>
+            </body></html>
+        expect: {status: [200, 201, 204]}
+      - name: "a tree built with new: .card, div, *, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b1/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "a clone of a parsed fragment: .card, *, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b2/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "a child handle inside a parsed tree: .x, p, *, b"
+        as: anonymous
+        request: {method: GET, path: "${P}/b3/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "several top-level elements: p, .a, *, body, children"
+        as: anonymous
+        request: {method: GET, path: "${P}/b4/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "a leading child combinator on a parsed root: > p, > div"
+        as: anonymous
+        request: {method: GET, path: "${P}/b5/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: ":root on a parsed root"
+        as: anonymous
+        request: {method: GET, path: "${P}/b6/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "the result of a sub-select that matched the root, searched again: .card, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b7/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "a list holding a parsed root: .card, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b8/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "a parsed root as a from source: .card, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b9/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "the parent of a parsed root"
+        as: anonymous
+        request: {method: GET, path: "${P}/b10/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "replaceWith on a parsed root"
+        as: anonymous
+        request: {method: GET, path: "${P}/b11/doc.html"}
+        expect: {status: [200, 422, 500]}
+      - name: "a single top-level element with text beside it: p, *, children"
+        as: anonymous
+        request: {method: GET, path: "${P}/b12/doc.html"}
+        expect: {status: [200, 422, 500]}
