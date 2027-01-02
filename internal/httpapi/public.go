@@ -70,14 +70,31 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	b := budget.New()
 	// Password hashes are charged to the site's share of the server (R-LIQ-184).
 	r = r.WithContext(hashgate.WithSite(budget.With(r.Context(), b), s))
-	w = &budgetWriter{ResponseWriter: w, b: b}
+	out := &budgetWriter{ResponseWriter: w, b: b}
+	w = out
 	rc := &reqCtx{site: s, host: hostOnly(r.Host)}
 	if policy := FramePolicy(s.Settings().FrameAncestors, p.FrameAncestors); policy != "" {
 		// Every public-plane response; sign-in pages replace it with their
 		// own, stricter one (auth.go).
 		w.Header().Set("Content-Security-Policy", policy)
 	}
-	rc.principal = p.principal(w, r, s)
+	// Apply these at commit time, after processors, blob caching, 304
+	// handling and error rendering have finished replacing headers.
+	stateless := len(r.Header.Values("Authorization")) != 0 && p.ResolvePrincipal == nil
+	out.beforeWrite = func(status int) {
+		if stateless {
+			w.Header().Del("Set-Cookie")
+		}
+		if rc.principal != nil && rc.principal.AuthKind == "bearer" {
+			w.Header().Set("Cache-Control", privateNoStore)
+			w.Header().Del("Set-Cookie")
+		}
+		if status == http.StatusUnauthorized {
+			p.challenge(w.Header(), r)
+		}
+	}
+	var authErr error
+	rc.principal, authErr = p.principal(w, r, rc)
 	defer func() {
 		if v := recover(); v != nil {
 			if v == http.ErrAbortHandler {
@@ -87,11 +104,8 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 			p.fail(w, r, rc, errdoc.New(http.StatusInternalServerError, "InternalError", "internal error"))
 		}
 	}()
-	if p.authEndpoint(w, r, rc) { // login, callback, logout (auth.go)
-		return
-	}
-	if strings.HasPrefix(r.URL.Path, "/-pagelike/") {
-		p.pagelikeAPI(w, r, rc)
+	if authErr != nil {
+		p.fail(w, r, rc, engine.Denied(nil, r.URL.Path))
 		return
 	}
 	if err := engine.CheckCanonical(rawPath(r)); err != nil {
@@ -101,6 +115,26 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	clean, err := engine.NormalizePath(r.URL.Path)
 	if err != nil {
 		p.fail(w, r, rc, err)
+		return
+	}
+	if r.URL.Path == metadataPath {
+		p.protectedResource(w, r, rc)
+		return
+	}
+	if pr := rc.principal; pr != nil && pr.Scope != nil {
+		// Bound the incoming method too: OPTIONS enumerates other methods,
+		// QUERY can become GET, and triggers may answer before core dispatch.
+		req := p.authzReq(r, rc, r.Method, engine.DocPath(clean))
+		if !authz.ScopeAllows(pr.Scope, &req) {
+			p.fail(w, r, rc, engine.Denied(pr, req.Path))
+			return
+		}
+	}
+	if p.authEndpoint(w, r, rc) { // login, callback, logout (auth.go)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/-pagelike/") {
+		p.pagelikeAPI(w, r, rc)
 		return
 	}
 	if rc.principal != nil && rc.principal.Authenticated {
@@ -396,7 +430,7 @@ func (p *Public) serveBlob(w http.ResponseWriter, r *http.Request, rc *reqCtx, s
 	h.Set("Content-Type", doc.ContentType)
 	h.Set("ETag", doc.ETag)
 	h.Set("Last-Modified", mod.Format(http.TimeFormat))
-	if staticAsset(doc.ContentType) {
+	if staticAsset(doc.ContentType) && (rc.principal == nil || rc.principal.AuthKind != "bearer") {
 		h.Set("Cache-Control", "public, max-age=300")
 	}
 	switch evalPreconditions(r, doc.ETag, mod) {
@@ -554,8 +588,6 @@ func (p *Public) fail(w http.ResponseWriter, r *http.Request, rc *reqCtx, err er
 	}
 	body, ctype := e.RenderPublic(login), e.MediaType()
 	if doc, ok := denialDocument(r, rc, e); ok { // authorization refusal (auth.go)
-		// As PageLove: no Vary and no Cache-Control (401/403 are not
-		// cacheable by default anyway).
 		body, ctype = doc, "text/html; charset=utf-8"
 	} else if !e.NoVary && h.Get("Vary") == "" {
 		// Every other public-plane error varies like a write (live).

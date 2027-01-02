@@ -132,7 +132,7 @@ func (p *Public) subscribe(w http.ResponseWriter, r *http.Request, rc *reqCtx, c
 	sourcesTick := time.NewTicker(SourcesInterval)
 	defer sourcesTick.Stop()
 	var sessionTick <-chan time.Time
-	if pr := rc.principal; pr != nil && pr.Authenticated && pr.Session != "" && !strings.HasPrefix(pr.Session, "dev-") {
+	if pr := rc.principal; pr != nil && pr.Authenticated && (pr.CredentialID != "" || (pr.Session != "" && !strings.HasPrefix(pr.Session, "dev-"))) {
 		t := time.NewTicker(SessionCheckInterval)
 		defer t.Stop()
 		sessionTick = t.C
@@ -153,12 +153,14 @@ func (p *Public) subscribe(w http.ResponseWriter, r *http.Request, rc *reqCtx, c
 				return
 			}
 		case <-sessionTick:
-			if p.CheckSession != nil && !p.CheckSession(ctx, s, rc.principal.Session) {
+			if !st.active(ctx) {
 				return
 			}
-			if reason := sessionReset(ctx, s, rc.principal.Session); reason != "" {
-				sse.WriteEvent(w, "", "reset", sse.Reset(reason))
-				return
+			if id := rc.principal.Session; id != "" {
+				if reason := sessionReset(ctx, s, id); reason != "" {
+					sse.WriteEvent(w, "", "reset", sse.Reset(reason))
+					return
+				}
 			}
 		case ev := <-sub.C:
 			sub.Received(ev)
@@ -255,6 +257,19 @@ func (st *stream) deliver(ctx context.Context, ev store.Event) bool {
 	return sse.WriteStored(st.w, ev) == nil
 }
 
+// active checks credentials both while idle and before live or replay delivery.
+func (st *stream) active(ctx context.Context) bool {
+	pr := st.rc.principal
+	if pr.CredentialID != "" {
+		if !st.rc.site.Users.CredentialActive(ctx, pr.CredentialID) {
+			sse.WriteEvent(st.w, "", "reset", sse.Reset(sse.ResetSessionInvalidated))
+			return false
+		}
+		return true
+	}
+	return !pr.Authenticated || st.p.CheckSession == nil || st.p.CheckSession(ctx, st.rc.site, pr.Session)
+}
+
 // readable re-checks read access with the current rules before an event is
 // delivered (docs/spec/sse.md R-SSE-28): a subscriber who may no longer
 // subscribe loses the stream; an event about an element that a GET would
@@ -262,7 +277,7 @@ func (st *stream) deliver(ctx context.Context, ev store.Event) bool {
 // elements, so they are withheld whenever the subscriber's access depends
 // on elements at all (fail closed).
 func (st *stream) readable(ctx context.Context, ev store.Event) (ok, keep bool) {
-	if st.rc.principal.Authenticated && st.p.CheckSession != nil && !st.p.CheckSession(ctx, st.rc.site, st.rc.principal.Session) {
+	if !st.active(ctx) {
 		return false, false
 	}
 	snap, err := st.rc.site.Index(ctx)

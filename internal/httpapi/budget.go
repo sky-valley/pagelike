@@ -10,13 +10,17 @@ import (
 // X-Budget-Consumed-* headers when the response head is written.
 type budgetWriter struct {
 	http.ResponseWriter
-	b     *budget.Request
-	wrote bool
+	b           *budget.Request
+	wrote       bool
+	beforeWrite func(int)
 }
 
 func (w *budgetWriter) WriteHeader(code int) {
 	if !w.wrote {
 		w.wrote = true
+		if w.beforeWrite != nil {
+			w.beforeWrite(code)
+		}
 		w.b.SetHeaders(w.Header())
 	}
 	w.ResponseWriter.WriteHeader(code)

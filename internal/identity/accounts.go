@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS sessions_sub ON sessions(sub);
 
 func (u *Users) schema() error {
 	u.schemaOnce.Do(func() {
-		_, u.schemaErr = u.DB.Exec(identitySchema)
+		_, u.schemaErr = u.DB.Exec(identitySchema + agentSchema)
 	})
 	return u.schemaErr
 }
@@ -136,6 +136,9 @@ func (u *Users) ClearPassword(ctx context.Context, sub string) error {
 
 // Delete removes an account and signs it out everywhere.
 func (u *Users) Delete(ctx context.Context, sub string) error {
+	if err := u.RevokeCredentialsBySub(ctx, sub); err != nil {
+		return err
+	}
 	if _, err := u.DB.ExecContext(ctx, `DELETE FROM sessions WHERE sub = ?`, sub); err != nil {
 		return err
 	}

@@ -68,10 +68,11 @@ type Target interface {
 
 // Client is an actor's HTTP identity: a cookie store plus fixed headers.
 type Client struct {
-	Name    string
-	mu      sync.Mutex
-	cookies map[string]string
-	Header  http.Header
+	Name         string
+	mu           sync.Mutex
+	cookies      map[string]string
+	Header       http.Header
+	credentialID string // local bearer actor, for session_control
 }
 
 func newClient(name string) *Client {
@@ -257,6 +258,12 @@ func (t *LocalTarget) Setup(ctx context.Context, c *Case) (*Env, error) {
 		if err != nil {
 			return err
 		}
+		if cl.credentialID != "" {
+			if action != "invalidate" {
+				return fmt.Errorf("unsupported bearer action %q", action)
+			}
+			return sp.Users.RevokeCredential(context.Background(), cl.credentialID, false)
+		}
 		cl.mu.Lock()
 		sid := cl.cookies[identity.CookieSecure]
 		if sid == "" {
@@ -276,18 +283,33 @@ func (t *LocalTarget) Setup(ctx context.Context, c *Case) (*Env, error) {
 	env.Vars["__local_dir"] = dir
 	env.Vars["__cleanup"] = "local"
 	localStates.Store(env, st)
-	// Actors: local accounts with generated passwords, signed in for real.
+	// Actors use real local sign-ins or per-case bearer credentials.
 	sitep, _ := st.reg.Get(ctx, "t")
 	for name, a := range c.Actors {
 		sub := a.Sub
 		if sub == "" {
 			sub = name
 		}
+		cl := newClient(name)
+		if scope := a.Bearer; scope != nil {
+			opts := identity.CredentialOptions{Sub: sub, Roles: a.Roles, Methods: scope.Methods, TTL: time.Hour,
+				DepthRemaining: scope.Depth, MaxActiveChildren: scope.Children, MaxInvitesHour: scope.Invites}
+			for _, pattern := range scope.Resources {
+				opts.Resources = append(opts.Resources, Expand(pattern, env))
+			}
+			token, cred, err := sitep.Users.CreateBearerCredential(ctx, opts)
+			if err != nil {
+				return nil, err
+			}
+			cl.Header.Set("Authorization", "Bearer "+token)
+			cl.credentialID = cred.ID
+			env.Actors[name] = cl
+			continue
+		}
 		pw := randHex(12)
 		if err := sitep.Users.Upsert(ctx, identity.User{Sub: sub, Email: a.Email, EmailVerified: a.EmailVerified, Name: a.Name, Roles: a.Roles}, pw); err != nil {
 			return nil, err
 		}
-		cl := newClient(name)
 		if err := login(env, cl, sub, pw); err != nil {
 			return nil, fmt.Errorf("login %s: %w", name, err)
 		}

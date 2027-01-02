@@ -1,0 +1,168 @@
+cases:
+  - id: authz.agent.discovery
+    title: L0 exposes protected resource metadata without signing in
+    area: permissions-identity
+    feature: public agent discovery
+    evidence: documented
+    source: "RFC 9728 §§2, 3, 5 (2025-04); pagelike Phase 1 closed knock default"
+    confidence: high
+    requires: []
+    root: true
+    live: false
+    site:
+      settings: {default_get: deny}
+    steps:
+      - name: discover from a denial
+        as: anonymous
+        request: {method: GET, path: "${P}/private.html"}
+        expect:
+          status: 401
+          headers:
+            WWW-Authenticate: 'Bearer realm="${HOST}", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"'
+            Link: '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"'
+            Cache-Control: "private, no-store"
+            Vary: Authorization
+      - name: read metadata outside document policy
+        as: anonymous
+        request: {method: GET, path: "/.well-known/oauth-protected-resource"}
+        expect:
+          status: 200
+          headers: {Content-Type: application/json, Vary: Host, Cache-Control: "private, no-store"}
+          headers_absent: [Set-Cookie]
+          body_contains: ['"resource":"${ORIGIN}"', '"bearer_methods_supported":["header"]', '"methods":["bearer"]', '"knock_mode":"closed"']
+          body_not_contains: [knock_endpoint, authorization_servers]
+      - name: HEAD metadata
+        as: anonymous
+        request: {method: HEAD, path: "/.well-known/oauth-protected-resource"}
+        expect: {status: 200, headers: {Vary: Host}, headers_absent: [Set-Cookie]}
+
+  - id: authz.agent.bearer
+    title: L1 bearer authority intersects rules and cannot cross planes
+    area: permissions-identity
+    feature: public agent credentials
+    evidence: inferred
+    source: "pagelike Phase 1 bearer extension of R-PERM-71 and docs/decisions/0006-security-divergences.md; draft-ietf-wimse-aims §11"
+    confidence: high
+    requires: [multi-actor, liquid]
+    live: false
+    actors:
+      worker:
+        sub: reader
+        roles: [readers]
+        bearer: {methods: [GET, OPTIONS], resources: ["${P}/member.html"]}
+      visitor1: {sub: member}
+    site:
+      settings: {default_get: deny}
+      files:
+        - path: "${P}/member.html"
+          body: '<html xmlns:p="https://pagelove.org/1.0"><body><p p:template="text/liquid">[{{ request.auth.username }}|{{ request.auth.claims.auth_kind }}|{{ request.headers.authorization }}]</p></body></html>'
+        - path: "${P}/open.html"
+          body: '<html><body>Open</body></html>'
+      rules:
+        - {actor: readers, resource: "${P}/member.html", method: [GET, PUT, DELETE, MOVE], action: allow}
+        - {actor: "*", resource: "${P}/open.html", method: "*", action: allow}
+    steps:
+      - name: credentialed rendering
+        as: worker
+        request: {method: GET, path: "${P}/member.html"}
+        expect:
+          status: 200
+          headers: {Cache-Control: "private, no-store"}
+          headers_absent: [Set-Cookie]
+          body_contains: ['[reader|bearer|]']
+          body_not_contains: [agt_]
+      - name: narrow capabilities
+        as: worker
+        request: {method: OPTIONS, path: "${P}/member.html"}
+        expect: {status: 200, headers: {Allow: "GET, HEAD, OPTIONS"}}
+      - name: method cap
+        as: worker
+        request: {method: DELETE, path: "${P}/member.html"}
+        expect: {status: 403, headers: {Cache-Control: "private, no-store"}}
+      - name: resource cap
+        as: worker
+        request: {method: GET, path: "${P}/open.html"}
+        expect: {status: 403}
+      - name: invalid agent overrides signed-in cookie on open resource
+        as: visitor1
+        request: {method: GET, path: "${P}/open.html", headers: {Authorization: "Bearer agt_invalid"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: Authorization, Cache-Control: "private, no-store"}}
+      - name: authoring key has no public role
+        as: author
+        plane: public
+        request: {method: GET, path: "${P}/member.html"}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+      - name: public credential has no authoring access
+        as: worker
+        plane: dav
+        request: {method: GET, path: "${P}/member.html"}
+        expect: {status: 401}
+
+  - id: authz.agent.stream
+    title: L1 streams identify bearer mutations and close on credential revocation
+    area: permissions-identity
+    feature: public agent streams
+    evidence: inferred
+    source: "Phase 1 applies R-SSE-34 and R-SSE-60 to per-site bearer credentials"
+    confidence: high
+    requires: [multi-actor, session-control]
+    live: false
+    actors:
+      reader: {bearer: {methods: [GET], resources: ["${P}/doc.html"]}}
+      writer: {bearer: {methods: [PUT]}}
+    site:
+      files:
+        - {path: "${P}/doc.html", body: "<html><body><h1>Original</h1></body></html>"}
+      rules:
+        - {actor: users, resource: "${P}/*", method: [GET, PUT], action: allow}
+    steps:
+      - sse_open: {name: denied, path: "${P}/doc.html", as: writer, expect: {status: 403}}
+      - sse_open:
+          name: updates
+          path: "${P}/doc.html"
+          as: reader
+          expect: {status: 200, headers: {Cache-Control: "private, no-store"}, headers_absent: [Set-Cookie]}
+      - sse_expect: {name: updates, event: pagelove-connection, within_ms: 3000}
+      - name: write with a separate credential
+        as: writer
+        request:
+          method: PUT
+          path: "${P}/doc.html"
+          headers: {Range: "selector=h1", Content-Type: text/html}
+          body: "<h1>Updated</h1>"
+        expect: {status: 206, headers: {Cache-Control: "private, no-store"}}
+      - sse_expect:
+          name: updates
+          event: mutation
+          within_ms: 3000
+          data_contains: ['itemprop="kind" content="bearer"', 'itemprop="id" content="writer"', Updated]
+          data_not_contains: [agt_]
+      - session_control: {actor: reader, action: invalidate}
+      - sse_expect: {name: updates, event: reset, within_ms: 5000, data_microdata: {reason: session-invalidated}}
+      - sse_expect_closed: {name: updates, within_ms: 5000}
+      - name: revoked credential cannot reconnect
+        as: reader
+        request: {method: GET, path: "${P}/doc.html", headers: {Accept: text/event-stream}}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+
+  - id: authz.agent.directory
+    title: Resource ceilings follow directory rules after canonical validation
+    area: permissions-identity
+    feature: agent scope
+    evidence: inferred
+    source: "Phase 1 review applies R-RW-4 and the R-PERM-20 directory match to scoped requests"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      worker: {bearer: {methods: [GET], resources: ["${P}/work/*"]}}
+    site:
+      files:
+        - {path: "${P}/work/index.html", body: "<html><body>Directory</body></html>"}
+    steps:
+      - as: worker
+        request: {method: GET, path: "${P}/work"}
+        expect: {status: 301}
+      - as: worker
+        request: {method: GET, path: "${P}/work/%2e%2e/secret.html", raw_path: true}
+        expect: {status: 400}

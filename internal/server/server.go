@@ -119,7 +119,7 @@ func (s *Server) landing(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>pagelike</title></head><body><h1>pagelike</h1><p>Sites are served at <code>&lt;site&gt;.%s</code>; their authoring (WebDAV) mounts at <code>dav-&lt;site&gt;.%s</code>.</p></body></html>`, html.EscapeString(s.Cfg.Domain), html.EscapeString(s.Cfg.Domain))
 }
 
-// StartJanitor prunes expired stream events periodically.
+// StartJanitor prunes expired stream events and agent state periodically.
 func (s *Server) StartJanitor(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(time.Minute)
@@ -137,6 +137,7 @@ func (s *Server) StartJanitor(ctx context.Context) {
 						// opening a site swept them before, and a host that
 						// is backed up while it serves runs for weeks.
 						st.Store.SweepStaleBlobs(ctx, time.Hour)
+						st.Users.PruneAgents(ctx)
 					}
 				}
 			}

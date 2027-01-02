@@ -35,15 +35,16 @@ cases:
               resource: "${P}/deny.html"
 
   - id: authz.error.401-no-www-authenticate
-    title: A rule-based 401 carries no WWW-Authenticate challenge
+    title: A rule-based 401 advertises the protected resource metadata
     area: permissions-identity
     feature: 401 headers
-    evidence: live-observed
-    source: "read-probes.json case query-sessel (docs.pagelove.com 2026-09-28): 401 headers Date, Content-Type, Content-Length, Connection, X-Cache only"
-    confidence: medium
+    evidence: documented
+    source: "RFC 9110 §15.5.2 (2022-06), RFC 9728 §5.1 (2025-04); R-PERM-55"
+    confidence: high
     requires: []
     live: true
-    site:
+    notes: "keep-standard (decision 0005). The historical id is retained. The .live sibling measures PageLove's omission."
+    site: &denied_read_site
       files:
         - path: "${P}/doc.html"
           body: '<!DOCTYPE html><html><body><h1>T</h1></body></html>'
@@ -56,6 +57,25 @@ cases:
                 <meta itemprop="method" content="GET"><meta itemprop="action" content="deny">
               </div>
             </body></html>
+    steps:
+      - name: denied read
+        as: anonymous
+        request: {method: GET, path: "${P}/doc.html"}
+        expect:
+          status: 401
+          header_matches: {Content-Type: "^text/html; ?charset=utf-8$", WWW-Authenticate: "^Bearer .*resource_metadata="}
+
+  - id: authz.error.401-no-www-authenticate.live
+    title: A rule-based 401 on PageLove carries no WWW-Authenticate challenge
+    area: permissions-identity
+    feature: 401 headers
+    status: live-divergence
+    evidence: live-observed
+    source: "harness/observations/live-2026-09-28/authz-error-401-no-www-authenticate.json"
+    confidence: high
+    requires: []
+    live: true
+    site: *denied_read_site
     steps:
       - name: denied read
         as: anonymous

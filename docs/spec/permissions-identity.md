@@ -940,6 +940,12 @@ finalize(result, method, isSSE):
 - **Cases:** `authz.actor.401-vs-403`, `authz.error.403-for-authenticated`.
 
 ### R-PERM-55 — The 401 document
+- **pagelike divergence (keep-standard, decision 0005).** RFC 9110 §15.5.2
+  requires a challenge. Public authorization refusals include a Bearer
+  challenge with `resource_metadata` (RFC 9728 §5.1), a link to
+  `/.well-known/oauth-protected-resource`, `Vary: Authorization` and
+  `Cache-Control: private, no-store`. The observed PageLove response below
+  remains covered by `authz.error.401-no-www-authenticate.live`.
 - **Behavior:** Status `401`, `Content-Type: text/html; charset=utf-8`, no
   `WWW-Authenticate` header, body exactly this template (whitespace as shown;
   `{resource}` is the canonical document path of the request, e.g. `/index.html`
@@ -1166,6 +1172,11 @@ finalize(result, method, isSSE):
 - **Source:** D-SES; D-REQ; KANBAN:155-158.
 
 ### R-PERM-71 — API keys and `Authorization` headers are not end-user identity
+- **pagelike extension.** A valid per-site `agt_` bearer authenticates an
+  agent on the public plane. Explicit authorization suppresses cookie
+  fallback. The server removes `pk_` and `agt_` bearer headers
+  before composition or reactions. Other application-defined headers retain
+  the behavior below.
 - **Behavior:** Console API keys (`pk_…`, `Authorization: Bearer`) authenticate
   the console and the WebDAV authoring plane only. On the public plane an
   `Authorization` header (Bearer or Basic) does not create a principal: the
