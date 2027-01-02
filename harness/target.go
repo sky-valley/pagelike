@@ -3,6 +3,7 @@ package harness
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -72,7 +73,8 @@ type Client struct {
 	mu           sync.Mutex
 	cookies      map[string]string
 	Header       http.Header
-	credentialID string // local bearer actor, for session_control
+	signingKey   ed25519.PrivateKey // local actor, unregistered until it knocks
+	credentialID string             // local bearer actor, for session_control
 }
 
 func newClient(name string) *Client {
@@ -289,7 +291,7 @@ func (t *LocalTarget) Setup(ctx context.Context, c *Case) (*Env, error) {
 	env.Vars["__local_dir"] = dir
 	env.Vars["__cleanup"] = "local"
 	localStates.Store(env, st)
-	// Actors use real local sign-ins or per-case bearer credentials.
+	// Actors use real local sign-ins, bearer credentials or fresh signing keys.
 	sitep, _ := st.reg.Get(ctx, "t")
 	for name, a := range c.Actors {
 		sub := a.Sub
@@ -297,6 +299,16 @@ func (t *LocalTarget) Setup(ctx context.Context, c *Case) (*Env, error) {
 			sub = name
 		}
 		cl := newClient(name)
+		if a.Ed25519 {
+			pub, priv, err := ed25519.GenerateKey(nil)
+			if err != nil {
+				return nil, err
+			}
+			cl.signingKey = priv
+			env.Vars[name+".public_jwk"] = string(identity.Ed25519Key(pub).JWK)
+			env.Actors[name] = cl
+			continue
+		}
 		if scope := a.Bearer; scope != nil {
 			opts := identity.CredentialOptions{Sub: sub, Roles: a.Roles, Methods: scope.Methods, TTL: time.Hour,
 				DepthRemaining: scope.Depth, MaxActiveChildren: scope.Children, MaxInvitesHour: scope.Invites}

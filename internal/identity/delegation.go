@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrConflict       = errors.New("identity: signing key already registered")
 	ErrAdmission      = errors.New("identity: admission denied")
 	ErrTooManyPending = errors.New("identity: too many pending knocks")
 	ErrGrant          = errors.New("identity: invalid or excessive grant")
@@ -31,6 +32,7 @@ var (
 // Admission contains only site policy. Never populate it from a request.
 type Admission struct {
 	Mode                             string
+	AllowBearerKnock                 bool
 	MaxPending                       int
 	KnockTTL, WorkerTTL, MaxChildTTL time.Duration
 	GlobCovers                       func(string, string) bool
@@ -368,7 +370,7 @@ func redeemInvite(ctx context.Context, tx *sql.Tx, now time.Time, a Admission, i
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return nil, ErrAdmission
 	}
-	token, c, err := mintBearer(ctx, tx, g, now)
+	token, c, err := mintCredential(ctx, tx, g, now, in.Proof)
 	if err != nil {
 		return nil, err
 	}

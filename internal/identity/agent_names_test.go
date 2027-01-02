@@ -14,7 +14,7 @@ func TestAnAgentTakesAnAccountsNameOnlyOnAnOperatorsWord(t *testing.T) {
 	if err := u.Upsert(ctx, User{Sub: "alice", Roles: []string{"admin"}}, ""); err != nil {
 		t.Fatal(err)
 	}
-	a := Admission{Mode: "open", GlobCovers: func(p, c string) bool {
+	a := Admission{AllowBearerKnock: true, Mode: "open", GlobCovers: func(p, c string) bool {
 		return strings.HasSuffix(p, "/*") && strings.HasPrefix(c, strings.TrimSuffix(p, "*"))
 	}}
 	operator := Approver{Sub: "operator"}
@@ -131,7 +131,7 @@ func TestAnAgentTakesAnAccountsNameOnlyOnAnOperatorsWord(t *testing.T) {
 
 func TestAnAgentTakesAnActiveAgentNameOnlyOnAnOperatorsWord(t *testing.T) {
 	u, ctx := newUsers(t), t.Context()
-	a := Admission{Mode: "open", GlobCovers: func(p, c string) bool {
+	a := Admission{AllowBearerKnock: true, Mode: "open", GlobCovers: func(p, c string) bool {
 		return strings.HasSuffix(p, "/*") && strings.HasPrefix(c, strings.TrimSuffix(p, "*"))
 	}}
 	operator := Approver{Sub: "operator"}

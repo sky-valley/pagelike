@@ -83,7 +83,7 @@ cases:
     area: permissions-identity
     feature: public agent discovery
     evidence: documented
-    source: "RFC 9728 §§2, 3, 5 (2025-04); docs/spec/permissions-identity.md R-PERM-55 (2027-01-02)"
+    source: "RFC 9728 §§2, 3, 5 (2025-04); docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
     confidence: high
     requires: [multi-actor]
     root: true
@@ -99,10 +99,10 @@ cases:
         expect:
           status: 401
           headers:
-            WWW-Authenticate: 'Bearer realm="${HOST}", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"'
+            WWW-Authenticate: 'Bearer realm="${HOST}", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource", Signature realm="${HOST}", alg="ed25519"'
             Link: '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"'
             Cache-Control: "private, no-store"
-            Vary: "Authorization"
+            Vary: "Authorization, Signature-Input"
       - name: read metadata outside document policy
         as: anonymous
         request: {method: GET, path: "/.well-known/oauth-protected-resource"}
@@ -110,7 +110,7 @@ cases:
           status: 200
           headers: {Content-Type: application/json, Vary: Host, Cache-Control: "private, no-store"}
           headers_absent: [Set-Cookie]
-          body_contains: ['"resource":"${ORIGIN}"', '"bearer_methods_supported":["header"]', '"methods":["bearer"]', '"knock_mode":"closed"']
+          body_contains: ['"resource":"${ORIGIN}"', '"bearer_methods_supported":["header"]', '"methods":["bearer","http-signature-ed25519"]', '"signature_tag":"pagelike-agent-auth"', '"knock_mode":"closed"']
           body_not_contains: [knock_endpoint, authorization_servers]
       - name: HEAD metadata
         as: anonymous
@@ -118,16 +118,14 @@ cases:
         expect: {status: 200, headers: {Vary: Host}, headers_absent: [Set-Cookie]}
 
   - id: authz.agent.disabled
-    title: Disabling bearer knocks closes discovery even in open mode
+    title: Ed25519-only sites still advertise open knocks
     area: permissions-identity
     feature: public agent discovery
-    evidence: inferred
-    source: "R-PERM-55, Phase 2 security review, discovery follows AgentAuthSettings.Admission in internal/site/site.go"
+    evidence: documented
+    source: "docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
     confidence: high
-    requires: [multi-actor]
+    requires: []
     live: false
-    actors:
-      worker: {bearer: {}}
     site:
       settings: {default_get: deny, knock_mode: open, allow_bearer_knock: false}
     steps:
@@ -135,11 +133,197 @@ cases:
         request: {method: GET, path: "${P}/private.html"}
         expect:
           status: 401
-          headers: {Link: '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"'}
-          body_not_contains: [agent-knock]
+          body_contains: [agent-knock]
       - as: anonymous
         request: {method: GET, path: "/.well-known/oauth-protected-resource"}
-        expect: {status: 200, body_contains: ['"knock_mode":"closed"'], body_not_contains: [knock_endpoint]}
+        expect: {status: 200, body_contains: ['"knock_mode":"open"', knock_endpoint]}
+      - as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json}, body: '{"sub":"runner"}'}
+        expect: {status: 403}
+
+  - id: authz.agent.signature
+    title: A signature naming pagelike's tag commits even an open read to verification
+    area: permissions-identity
+    feature: public agent credentials
+    evidence: documented
+    source: "docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      worker: {bearer: {}}
+    site:
+      settings: {default_get: allow}
+      files:
+        - {path: "${P}/open.html", body: "<html><body>Open</body></html>"}
+    steps:
+      - as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Input: 'sig=("@method" "@target-uri");created=1;expires=2;keyid="k";alg="ed25519";nonce="abcdefghijklmnop";tag="pagelike-agent-auth"', Signature: "sig=:AAAA:"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization, Signature-Input", Cache-Control: "private, no-store"}}
+      - as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Input: 'sig=("@method");tag="pagelike-agent-auth"'}}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+
+  - id: authz.agent.foreign-signature
+    title: A signature that is not pagelike's is not judged, and its visitor reads as any other
+    area: permissions-identity
+    feature: public agent credentials
+    evidence: documented
+    source: "draft-ietf-webbotauth-httpsig-protocol-01 §5.2 (a signed request carries Signature, Signature-Input and Signature-Agent; tag web-bot-auth), §5.4 (an origin may discard signatures of another tag), appendix C.10 (an unverifiable signature leaves the request in the origin's existing path); docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
+    confidence: high
+    requires: [multi-actor, liquid]
+    live: false
+    actors:
+      worker: {bearer: {}}
+      visitor1: {sub: member}
+    site:
+      settings: {default_get: deny}
+      files:
+        - {path: "${P}/open.html", body: '<html xmlns:p="https://pagelove.org/1.0"><body><p p:template="text/liquid">Open to [{{ request.auth.username }}] signed by [{{ request.headers.signature-agent }}]</p></body></html>'}
+      rules:
+        - {actor: "*", resource: "${P}/open.html", method: GET, action: allow}
+    steps:
+      - name: a Web Bot Auth visitor
+        as: anonymous
+        request:
+          method: GET
+          path: "${P}/open.html"
+          headers:
+            Signature-Agent: '"https://agent.example"'
+            Signature-Input: 'sig1=("@authority" "signature-agent");created=1735689600;keyid="poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U";alg="ed25519";expires=1735693200;nonce="abcdefghijklmnop";tag="web-bot-auth"'
+            Signature: "sig1=:jdq0SqOwHdyHr9+r5jw3iYZH6aNGKijYp/EstF4RQTQdi5N5YYKrD+mCT1HA1nZDsi6nJKuHxUi/5Syp3rLWBA==:"
+        expect:
+          status: 200
+          headers_absent: [WWW-Authenticate]
+          body_contains: ['Open to [] signed by ["https://agent.example"]']
+      - name: a Signature-Agent alone
+        as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Agent: '"https://agent.example"'}}
+        expect: {status: 200, body_contains: ['Open to []']}
+      - name: a Signature alone
+        as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature: "sig=:AAAA:"}}
+        expect: {status: 200, body_contains: ['Open to []']}
+      - name: signed in, it is the person its session says
+        as: visitor1
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Agent: '"https://agent.example"', Signature-Input: 'sig=("@method");tag="web-bot-auth"', Signature: "sig=:AAAA:"}}
+        expect: {status: 200, body_contains: ['Open to [member]']}
+
+  - id: authz.agent.ed25519
+    title: Signed-only pairing, claim and stateless signed reads
+    area: permissions-identity
+    feature: agent knock
+    evidence: documented
+    source: "docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      worker: {ed25519: true}
+      operator: {sub: operator}
+    site:
+      settings: {default_get: deny, knock_mode: open, allow_bearer_knock: false}
+      files:
+        - path: "${P}/private.html"
+          body: '<html><body>Authenticated</body></html>'
+      rules:
+        - {actor: operator, resource: "/-pagelike/agent/*", method: "*", action: allow}
+        - {actor: runner, resource: "${P}/private.html", method: GET, action: allow}
+    steps:
+      - as: worker
+        request: {method: GET, path: "${P}/private.html"}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+      - as: worker
+        request:
+          method: POST
+          path: /-pagelike/agent/knock
+          headers: {Content-Type: application/json}
+          body: '{"sub":"runner","public_key":${worker.public_jwk},"roles":["reader"],"resources":["${P}/private.html"],"methods":["GET"]}'
+        expect:
+          status: 202
+          headers: {Retry-After: "5"}
+          body_contains: [AgentKnock, http-sig, user_code, public_jwk, key_id]
+          body_not_contains: [continuation_token, access_token]
+        capture:
+          digest: 'body|regex:approval_digest">(sha256:[0-9a-f]{64})<'
+          tag: header.ETag
+          poll: header.Location
+          knock: 'header.Location|regex:knock/([a-f0-9]+)'
+          pairing: 'body|regex:user_code">([A-Z2-9-]+)<'
+      - as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}","methods":["GET"]}'
+        expect: {status: 200, body_contains: [approved, http-sig, "${digest}"]}
+      - as: worker
+        request: {method: GET, path: "${poll}"}
+        expect: {status: 200, body_contains: [AgentCredential, public_jwk, key_id], body_not_contains: [access_token, secret_hash]}
+      - as: worker
+        request: {method: GET, path: "${P}/private.html?x=1"}
+        expect:
+          status: 200
+          headers: {Cache-Control: "private, no-store"}
+          header_matches: {Vary: "Signature-Input"}
+          headers_absent: [Set-Cookie]
+          body_contains: [Authenticated]
+      - as: worker
+        plane: dav
+        request: {method: GET, path: "${P}/private.html"}
+        expect: {status: 401}
+
+  - id: authz.agent.signed-child
+    title: A signed claim receives a delegated subject only at claim time
+    area: permissions-identity
+    feature: delegated approval
+    evidence: inferred
+    source: "R-PERM-SUBJECT and R-PERM-L2 (2027-01-02) apply the same naming rule to signed and bearer credentials"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      lead: {bearer: {max_depth: 1, max_active_children: 1}}
+      worker: {ed25519: true}
+    site:
+      settings: {knock_mode: open, allow_bearer_knock: false}
+      rules:
+        - {actor: lead, resource: "/-pagelike/agent/knocks/*", method: POST, action: allow}
+    steps:
+      - as: worker
+        request:
+          method: POST
+          path: /-pagelike/agent/knock
+          headers: {Content-Type: application/json, Accept: application/json}
+          body: '{"sub":"reviewer","label":"Proofreader","public_key":${worker.public_jwk}}'
+        expect: {status: 202, body_contains: ['"sub":"reviewer"'], body_not_contains: [sub_is_account, unrestricted]}
+        capture:
+          digest: 'body|regex:"approval_digest":"(sha256:[0-9a-f]{64})"'
+          tag: header.ETag
+          poll: header.Location
+          knock: 'header.Location|regex:knock/([a-f0-9]+)'
+          pairing: 'body|regex:"user_code":"([A-Z2-9-]+)"'
+      - as: lead
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}","sub":"reviewer"}'
+        expect: {status: 400, body_contains: [InvalidGrant, server-assigned]}
+      - as: lead
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}"}'
+        expect: {status: 200, body_contains: [approved, '"sub":""']}
+      - as: worker
+        request: {method: GET, path: "${poll}", headers: {Accept: application/json}}
+        expect: {status: 200, body_contains: [http-sig, '"delegated_by":"lead"'], body_not_contains: [access_token]}
+        capture: {child: 'body|regex:"sub":"(ag_[0-9a-f]{32})"'}
+      - as: worker
+        request: {method: GET, path: /-pagelike/whoami}
+        expect: {status: 200, body_contains: ['"sub":"${child}"', '"label":"Proofreader"']}
 
   - id: authz.agent.bearer
     title: L1 bearer authority intersects rules and cannot cross planes
@@ -199,7 +383,7 @@ cases:
       - name: invalid agent overrides signed-in cookie on open resource
         as: visitor1
         request: {method: GET, path: "${P}/open.html", headers: {Authorization: "Bearer agt_invalid"}}
-        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization", Cache-Control: "private, no-store"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization, Signature-Input", Cache-Control: "private, no-store"}}
       - name: authoring key has no public role
         as: author
         plane: public
@@ -523,7 +707,7 @@ cases:
         request: {method: GET, path: "/-pagelike/agent/credentials", headers: {Accept: application/ld+json}}
         expect:
           status: 401
-          headers: {Vary: "Authorization, Accept", Content-Type: application/ld+json}
+          headers: {Vary: "Authorization, Signature-Input, Accept", Content-Type: application/ld+json}
           body_contains: ['"error_description":"invalid or missing credentials"']
       - as: worker
         request: {method: GET, path: "/-pagelike/agent/knocks"}

@@ -2,11 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,8 +97,8 @@ func cmdToken(args []string, stdout, stderr io.Writer) error {
 			if c.ExpiresMS != 0 {
 				expiry = time.UnixMilli(c.ExpiresMS).UTC().Format(time.RFC3339)
 			}
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\texpires=%s\troles=%s\tresources=%s\tmethods=%s\t%s\n",
-				c.ID, c.Sub, c.AuthKind, c.Status, expiry, strings.Join(c.Roles, ","),
+			fmt.Fprintf(stdout, "%s\t%s\tauth_kind=%s\t%s\tkey_id=%s\texpires=%s\troles=%s\tresources=%s\tmethods=%s\t%s\n",
+				c.ID, c.Sub, c.AuthKind, c.Status, c.KeyID, expiry, strings.Join(c.Roles, ","),
 				strings.Join(c.Resources, ","), strings.Join(c.Methods, ","), c.Label)
 		}
 	}
@@ -99,6 +107,9 @@ func cmdToken(args []string, stdout, stderr io.Writer) error {
 
 const agentUsage = `  pagelike agent    config --site NAME [--knock-mode closed|invite-only|open] [--max-pending N]
                     [--knock-ttl DUR] [--default-worker-ttl DUR] [--max-child-ttl DUR] [--allow-bearer-knock=true|false]
+  pagelike agent    keygen [--out KEY_FILE] [--force]
+  pagelike agent    sign --key KEY_FILE --method METHOD --url URL [--body-file F | --body-stdin]
+                    [--header "K: V"]... [--sign-header name]... [--format headers|curl|json]
   pagelike knock    list --site NAME | deny --site NAME KNOCK_ID
   pagelike knock    approve --site NAME KNOCK_ID --code XXXX-XXXX --digest sha256:...
                     [--sub SUB] [--roles a,b] [--resources /work/*] [--methods GET,PUT] [--ttl 4h]
@@ -111,6 +122,12 @@ func cmdAgent(args []string, stdout, stderr io.Writer) error {
 	action := args[0] + " " + args[1]
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	switch action {
+	case "agent keygen":
+		return agentKeygen(fs, args[2:], stdout, stderr)
+	case "agent sign":
+		return agentSign(fs, args[2:], os.Stdin, stdout)
+	}
 	data := fs.String("data", defaultData(), "data directory")
 	name := fs.String("site", "", "site")
 	var opts site.AgentAuthSettings
@@ -189,7 +206,7 @@ func cmdAgent(args []string, stdout, stderr io.Writer) error {
 		}
 		for _, k := range knocks {
 			g := k.Grant
-			fmt.Fprintf(stdout, "%s\t%s\tsub=%s\tsub_is_account=%t\tsub_is_agent=%t\tunrestricted=%t\tauth_kind=%s\tdigest=%s\texpires=%s\tuntrusted label=%q purpose=%q roles=%q resources=%q methods=%q\n", k.ID, k.Status, g.Sub, k.AccountName, k.AgentName, g.Unrestricted(), k.AuthKind, k.ApprovalDigest(),
+			fmt.Fprintf(stdout, "%s\t%s\tsub=%s\tsub_is_account=%t\tsub_is_agent=%t\tunrestricted=%t\tauth_kind=%s\tkey_id=%s\tdigest=%s\texpires=%s\tuntrusted label=%q purpose=%q roles=%q resources=%q methods=%q\n", k.ID, k.Status, g.Sub, k.AccountName, k.AgentName, g.Unrestricted(), k.AuthKind, k.KeyID, k.ApprovalDigest(),
 				time.UnixMilli(k.ExpiresMS).UTC().Format(time.RFC3339), g.Label, k.Message, g.Roles, g.Resources, g.Methods)
 			if k.Status != "pending" {
 				continue
@@ -254,5 +271,130 @@ func cmdAgent(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s is held by an existing account or active agent credential on this site, and the requester would match every rule that names it; approve under another --sub, or pass --sub %s yourself to allow it", k.Grant.Sub, k.Grant.Sub)
 		}
 	}
+	if err == nil && k.KeyID != "" {
+		fmt.Fprintf(stdout, "approved %s auth_kind=%s key_id=%s\n", k.ID, k.AuthKind, k.KeyID)
+	}
+	return err
+}
+
+func agentKeygen(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) error {
+	path := fs.String("out", "agent.pem", "PKCS#8 private key file")
+	force := fs.Bool("force", false, "replace an existing file")
+	if fs.Parse(reorder(args)) != nil || fs.NArg() != 0 || *path == "" {
+		return errors.New(agentUsage)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return err
+	}
+	// Publish a complete 0600 file. Never follow an existing symlink or
+	// truncate a previously world-readable file in place, even with --force.
+	f, err := os.CreateTemp(filepath.Dir(*path), ".agent-key-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = pem.Encode(f, &pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if *force {
+		err = os.Rename(f.Name(), *path)
+	} else {
+		err = os.Link(f.Name(), *path)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "Wrote Ed25519 private key to %s\n", *path)
+	return json.NewEncoder(stdout).Encode(identity.Ed25519Key(pub))
+}
+
+func readAgentKey(path string) (ed25519.PrivateKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, rest := pem.Decode(data)
+	invalid := errors.New("expected a single PKCS#8 Ed25519 private key")
+	if block == nil || block.Type != "PRIVATE KEY" || len(rest) != 0 {
+		return nil, invalid
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	priv, ok := key.(ed25519.PrivateKey)
+	if err != nil || !ok {
+		return nil, invalid
+	}
+	return priv, nil
+}
+
+func agentSign(fs *flag.FlagSet, args []string, stdin io.Reader, stdout io.Writer) error {
+	key := fs.String("key", "", "PKCS#8 private key file")
+	method := fs.String("method", "", "HTTP method")
+	target := fs.String("url", "", "absolute request URL")
+	file := fs.String("body-file", "", "request body")
+	pipe := fs.Bool("body-stdin", false, "read body from stdin")
+	format := fs.String("format", "headers", "headers, curl or json")
+	var headers, covered []string
+	fs.Func("header", "request header", func(s string) error { headers = append(headers, s); return nil })
+	fs.Func("sign-header", "additional covered field", func(s string) error { covered = append(covered, s); return nil })
+	if fs.Parse(reorder(args)) != nil || fs.NArg() != 0 || *method == "" || *key == "" || *target == "" || *pipe && *file != "" || (*format != "headers" && *format != "curl" && *format != "json") {
+		return errors.New(agentUsage)
+	}
+	req, err := http.NewRequest(strings.ToUpper(*method), *target, nil)
+	if err != nil || req.Host == "" || req.URL.User != nil || req.URL.Fragment != "" {
+		return errors.New("expected an absolute HTTP(S) request URL and method")
+	}
+	for _, line := range headers {
+		k, v, ok := strings.Cut(line, ":")
+		k = http.CanonicalHeaderKey(k)
+		if !ok || strings.ContainsAny(line, "\r\n\x00") || k == "Host" || k == "Signature" || k == "Signature-Input" {
+			return errors.New("invalid or reserved request header")
+		}
+		req.Header.Add(k, strings.Trim(v, " \t"))
+	}
+	priv, err := readAgentKey(*key)
+	if err != nil {
+		return err
+	}
+	var body []byte
+	if *pipe {
+		body, err = io.ReadAll(stdin)
+	} else if *file != "" {
+		body, err = os.ReadFile(*file)
+	}
+	if err != nil {
+		return err
+	}
+	if err := identity.SignRequest(req, priv, body, time.Now(), covered...); err != nil {
+		return errors.New("cannot sign request, check URL and covered headers")
+	}
+	fields := map[string]string{}
+	for name, values := range req.Header {
+		fields[name] = strings.Join(values, ", ")
+	}
+	if *format == "json" {
+		return json.NewEncoder(stdout).Encode(fields)
+	}
+	var lines []string
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		line := name + ": " + fields[name]
+		if *format == "curl" {
+			line = "-H '" + strings.ReplaceAll(line, "'", "'\\''") + "'"
+		}
+		lines = append(lines, line)
+	}
+	sep := "\n"
+	if *format == "curl" {
+		sep = " "
+	}
+	_, err = fmt.Fprintln(stdout, strings.Join(lines, sep))
 	return err
 }

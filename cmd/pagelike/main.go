@@ -333,7 +333,7 @@ func reorder(args []string) []string {
 
 func isBoolFlag(a string) bool {
 	switch strings.TrimLeft(a, "-") {
-	case "verified", "password-stdin", "create", "raw", "trust-proxy", "dev-insecure-auth", "authored-from-live", "clear", "client-secret-stdin", "import", "cascade", "allow-bearer-knock":
+	case "verified", "password-stdin", "create", "raw", "trust-proxy", "dev-insecure-auth", "authored-from-live", "clear", "client-secret-stdin", "import", "cascade", "allow-bearer-knock", "force", "body-stdin":
 		return true
 	}
 	return false
