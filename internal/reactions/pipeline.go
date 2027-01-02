@@ -139,7 +139,7 @@ func (x *Reactions) Intercept(w http.ResponseWriter, r *http.Request, c *httpapi
 	st.mu.Lock()
 	st.phase = phaseProcessors
 	st.mu.Unlock()
-	resp := &response{status: buf.code(), header: buf.header, body: buf.body.Bytes()}
+	resp := &response{status: buf.code(), coreStatus: buf.code(), header: buf.header, body: buf.body.Bytes()}
 	o := x.runRules(ctx, st, proc, resp)
 	if o.done() {
 		x.respondOutcome(w, r, st, o)
@@ -366,22 +366,35 @@ func claimsOf(p *identity.Principal) map[string]any {
 
 // response is a buffered core (or processed) response.
 type response struct {
-	status  int
-	header  http.Header
-	body    []byte
-	changed bool // the body was replaced by a processor
+	status     int
+	coreStatus int // status produced by core processing
+	header     http.Header
+	body       []byte
+	changed    bool // the body was replaced by a processor
+}
+
+// preservesTargetMetadata reports whether ETag and Content-Range describe
+// the stored target resource rather than the response payload (RFC 9110
+// §8.8.3, §14.4), as on 412 Precondition Failed and 416 Range Not
+// Satisfiable.
+func (resp *response) preservesTargetMetadata() bool {
+	return resp.coreStatus >= 400 && resp.coreStatus < 500 && resp.status >= 400 && resp.status < 500
 }
 
 // write sends the response: headers as captured (a replaced body drops the
-// validators that described the old one, R-REACT-44), no body for HEAD.
+// validators that described the old representation, while 4xx error
+// responses keep target-resource metadata such as ETag on 412, R-REACT-44),
+// no body for HEAD.
 func (resp *response) write(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	for k, v := range resp.header {
 		h[k] = v
 	}
 	if resp.changed {
-		h.Del("ETag")
-		h.Del("Content-Range")
+		if !resp.preservesTargetMetadata() {
+			h.Del("ETag")
+			h.Del("Content-Range")
+		}
 		h.Set("Content-Length", strconv.Itoa(len(resp.body)))
 	}
 	w.WriteHeader(resp.status)
