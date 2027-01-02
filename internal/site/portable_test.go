@@ -263,3 +263,30 @@ func TestImportRawEnforcesMaxBodyBytes(t *testing.T) {
 		t.Fatalf("expected max body size error, got %v", err)
 	}
 }
+
+// The directory named on the command line may itself be a symbolic link (a
+// `current` link to a build, macOS's /tmp): it is the person's own choice of
+// source, and what it points at is imported. Read as a link it has no
+// children, and the import reported success with nothing in the site.
+func TestImportRawFollowsALinkedSourceDirectory(t *testing.T) {
+	ctx := context.Background()
+	_, s := newEmptySite(t, "linked")
+	real := t.TempDir()
+	mustWriteFile(t, filepath.Join(real, "index.html"), []byte("<p>hi</p>"))
+	mustWriteFile(t, filepath.Join(real, "assets", "app.js"), []byte("1"))
+	link := filepath.Join(t.TempDir(), "site")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ImportRaw(ctx, s, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, err := s.Store.List(ctx, "/", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Documents) != 2 || len(docs) != 2 {
+		t.Fatalf("imported %d documents (%d stored) through a linked source directory, want 2", len(m.Documents), len(docs))
+	}
+}

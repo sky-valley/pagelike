@@ -291,6 +291,12 @@ func ImportRaw(ctx context.Context, s *Site, dir string) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The source directory may itself be a link: it is what the caller
+	// chose to import, and the walk below would read a link as a file with
+	// no children and import nothing. Links inside it are still refused.
+	if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil {
+		cleanDir = resolved
+	}
 	info, err := os.Stat(cleanDir)
 	if err != nil {
 		return nil, err

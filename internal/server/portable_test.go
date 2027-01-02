@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -208,5 +209,78 @@ func TestImportRawServesIndexesAndForks(t *testing.T) {
 	}
 	if code, _, body := in.do("GET", "raw-fork.localhost", "/index.html", nil, ""); code != 200 || strings.Contains(body, "hello") {
 		t.Fatalf("fork leaked participant state: %d %s", code, body)
+	}
+}
+
+// A raw import stores what uploading the same files over WebDAV stores:
+// the same paths, types, bytes and tags, live and as the authored baseline.
+// The import infers and normalizes by itself (it cannot call the engine),
+// so this is what holds the two together.
+func TestImportRawStoresWhatWebDAVPutStores(t *testing.T) {
+	in := newInstance(t, "raw", "dav")
+	files := map[string]string{
+		"index.html":           "<!DOCTYPE html><html><head><title>T</title></head><body><ul id=items><li>one<li>two</ul><p>a &amp; b &lt; c</body></html>",
+		"fragment.html":        "<p id=a>no doctype, no html\n<table><tr><td>x</table>",
+		"upper.HTML":           "<!doctype html><HTML><BODY><DIV CLASS=x>caps</DIV></BODY></HTML>",
+		"old.htm":              "<p>htm</p>",
+		"empty.html":           "",
+		"rules.html":           openRules,
+		"feed.xml":             "<?xml version=\"1.0\"?>\n<feed><entry id=\"1\"/></feed>\n",
+		"img/icon.svg":         "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"5\"/></svg>",
+		"page.xhtml":           "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>x</p></body></html>",
+		"assets/style.css":     "ul { list-style: none; }",
+		"assets/app.js":        "window.ready = true;",
+		"assets/mod.mjs":       "export default 1;",
+		"assets/data.json":     "{\"ok\":true}",
+		"assets/notes.md":      "# notes",
+		"assets/deep/a/b.txt":  "deep",
+		"img/logo.png":         "\x89PNG\r\n\x1a\nfake",
+		"bin/blob.unknownext":  "\x00\x01\x02",
+		"bin/noext":            "no extension",
+		"name with space.html": "<p>space</p>",
+	}
+	src := t.TempDir()
+	for rel, body := range files {
+		full := filepath.Join(src, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		u := url.URL{Path: "/" + rel}
+		if code, _, b := in.do("PUT", "dav-dav.localhost", u.EscapedPath(), nil, body); code != 201 {
+			t.Fatalf("PUT %s = %d %s", rel, code, b)
+		}
+	}
+	ctx := context.Background()
+	raw, _ := in.reg.Get(ctx, "raw")
+	dav, _ := in.reg.Get(ctx, "dav")
+	if _, err := site.ImportRaw(ctx, raw, src); err != nil {
+		t.Fatalf("ImportRaw: %v", err)
+	}
+	rawDocs, err := raw.Store.List(ctx, "/", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	davDocs, err := dav.Store.List(ctx, "/", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawDocs) != len(files) || len(davDocs) != len(files) {
+		t.Fatalf("stored %d by import and %d by WebDAV, want %d", len(rawDocs), len(davDocs), len(files))
+	}
+	for i, r := range rawDocs {
+		d := davDocs[i]
+		if r.Path != d.Path || r.ContentType != d.ContentType || r.ETag != d.ETag || r.Size != d.Size ||
+			r.BlobSHA != d.BlobSHA || string(r.Body) != string(d.Body) {
+			t.Errorf("%s differs:\n import: %s %q etag=%s size=%d blob=%s body=%q\n webdav: %s %q etag=%s size=%d blob=%s body=%q",
+				r.Path, r.Path, r.ContentType, r.ETag, r.Size, r.BlobSHA, r.Body, d.Path, d.ContentType, d.ETag, d.Size, d.BlobSHA, d.Body)
+		}
+	}
+	a1, _ := raw.Store.AuthoredDigest(ctx)
+	a2, _ := dav.Store.AuthoredDigest(ctx)
+	if a1 == "" || a1 != a2 {
+		t.Errorf("authored baseline differs: import %s, WebDAV %s", a1, a2)
 	}
 }
