@@ -197,6 +197,9 @@ func (p *Policy) DecideText(req Request, selText string) Decision {
 // resolve runs the documented decision procedure (R-PERM-38) over the rules
 // whose selector condition holds.
 func (p *Policy) resolve(req *Request, s *subject, selectorOK func(*Rule) bool) Decision {
+	if pr := req.Principal; pr != nil && pr.Scope != nil && !ScopeAllows(pr.Scope, req) {
+		return Decision{Allowed: false}
+	}
 	method := strings.ToUpper(req.Method)
 	best := tierNone
 	var allow, deny *Rule

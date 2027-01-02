@@ -622,6 +622,9 @@ func (e *Engine) event(w *WriteCtx, path string, m sse.Mutation, targets ...*htm
 	m.ActorKind, m.ActorID = "anonymous", ""
 	if pr := op.Principal; pr != nil && pr.Authenticated {
 		m.ActorKind, m.ActorID = "session", pr.Sub
+		if pr.AuthKind != "" {
+			m.ActorKind = pr.AuthKind
+		}
 	}
 	session, conn := "", ""
 	if op.Principal != nil {

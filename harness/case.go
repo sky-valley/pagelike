@@ -61,11 +61,21 @@ type RuleSpec struct {
 
 // Actor is a named identity.
 type Actor struct {
-	Sub           string   `yaml:"sub"`
-	Email         string   `yaml:"email"`
-	EmailVerified bool     `yaml:"email_verified"`
-	Name          string   `yaml:"name"`
-	Roles         []string `yaml:"roles"`
+	Sub           string       `yaml:"sub"`
+	Email         string       `yaml:"email"`
+	EmailVerified bool         `yaml:"email_verified"`
+	Name          string       `yaml:"name"`
+	Roles         []string     `yaml:"roles"`
+	Bearer        *BearerScope `yaml:"bearer"`
+}
+
+// BearerScope selects a freshly minted local credential instead of a login.
+type BearerScope struct {
+	Depth     int      `yaml:"max_depth"`
+	Children  int      `yaml:"max_active_children"`
+	Invites   int      `yaml:"max_invites_hour"`
+	Resources []string `yaml:"resources"`
+	Methods   []string `yaml:"methods"`
 }
 
 // Step is one action in a case.

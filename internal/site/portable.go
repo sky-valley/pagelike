@@ -66,6 +66,7 @@ var notExported = []string{
 	"pending outbound HTTP deliveries",
 	"authoring API keys",
 	"participation records (they reference identities of the source site)",
+	"agent credentials",
 }
 
 // Export writes the site to dir. state "live" exports current documents

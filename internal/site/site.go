@@ -76,13 +76,21 @@ type Settings struct {
 	CallbackPath string `json:"callback_path,omitempty"`
 	// OIDC configures an external identity provider (optional). The client
 	// secret lives only in the site database and is never exported.
-	OIDC *OIDCConfig `json:"oidc,omitempty"`
+	OIDC      *OIDCConfig        `json:"oidc,omitempty"`
+	AgentAuth *AgentAuthSettings `json:"agent_auth,omitempty"`
 	// Lineage records pagelike fork provenance (pagelike extension).
 	Lineage *Lineage `json:"lineage,omitempty"`
 	// Outbound is the destination policy of outbound HTTP requests sent by
 	// reactions (docs/spec/reacting.md R-REACT-61). Nil denies private and
 	// loopback destinations.
 	Outbound *OutboundSettings `json:"outbound,omitempty"`
+}
+
+// AgentAuthSettings configures public agent admission.
+type AgentAuthSettings struct {
+	KnockMode        string `json:"knock_mode"`
+	MaxPending       int    `json:"max_pending"`
+	AllowBearerKnock bool   `json:"allow_bearer_knock"`
 }
 
 // OutboundSettings relaxes the outbound destination policy for one site.
@@ -120,6 +128,15 @@ type Lineage struct {
 
 // Defaults fills unset settings.
 func (s *Settings) Defaults() {
+	if s.AgentAuth == nil {
+		s.AgentAuth = &AgentAuthSettings{AllowBearerKnock: true}
+	}
+	if s.AgentAuth.KnockMode == "" {
+		s.AgentAuth.KnockMode = "closed"
+	}
+	if s.AgentAuth.MaxPending <= 0 {
+		s.AgentAuth.MaxPending = 64
+	}
 	if s.DefaultGet == "" {
 		s.DefaultGet = "allow"
 	}
@@ -172,8 +189,15 @@ func (s *Site) Settings() Settings {
 	s.refreshSettings()
 	s.settingsMu.RLock()
 	defer s.settingsMu.RUnlock()
-	c := s.settings
-	return c
+	return s.settings.copy()
+}
+
+func (s Settings) copy() Settings {
+	if s.AgentAuth != nil {
+		a := *s.AgentAuth
+		s.AgentAuth = &a
+	}
+	return s
 }
 
 // SettingsRevision identifies the current settings (caches key on it).
@@ -214,7 +238,7 @@ func (s *Site) refreshSettings() {
 func (s *Site) UpdateSettings(ctx context.Context, fn func(*Settings)) error {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	next := s.settings
+	next := s.settings.copy()
 	fn(&next)
 	next.Defaults()
 	b, err := json.Marshal(next)

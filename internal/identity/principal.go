@@ -11,6 +11,14 @@ import (
 	"strings"
 )
 
+// ScopeCeiling limits delegated authority. Empty lists impose no further
+// restriction on the methods and paths granted by the site's policy.
+type ScopeCeiling struct {
+	Roles     []string
+	Resources []string
+	Methods   []string
+}
+
 // Principal is the end-user identity attached to a public-plane request
 // (spec R-PERM-9). Sub is the user name rules match at the top specificity
 // tier; Email counts for email and Group membership only when
@@ -23,10 +31,16 @@ type Principal struct {
 	EmailVerified bool
 	Name          string
 	Picture       string
-	Roles         []string       // OIDC roles claim, plus local account roles
+	Roles         []string       // session roles or the credential's own roles
 	Claims        map[string]any // every identity claim as asserted (request.auth.claims.*)
 	Issuer        string         // OpenID issuer; "" for local accounts
 	Session       string         // session id (also set for anonymous visitors)
+	AuthKind      string
+	CredentialID  string
+	Label         string // display only, never an authorization claim
+	Sponsor       string
+	DelegatedBy   string
+	Scope         *ScopeCeiling
 }
 
 // Anonymous returns an unauthenticated principal bound to a session.

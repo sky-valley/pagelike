@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -24,6 +25,7 @@ type Users struct {
 
 	schemaOnce sync.Once
 	schemaErr  error
+	agents     atomic.Bool // this site has agent tables (agent.go)
 }
 
 const identitySchema = `
@@ -136,6 +138,9 @@ func (u *Users) ClearPassword(ctx context.Context, sub string) error {
 
 // Delete removes an account and signs it out everywhere.
 func (u *Users) Delete(ctx context.Context, sub string) error {
+	if err := u.RevokeCredentialsBySub(ctx, sub); err != nil {
+		return err
+	}
 	if _, err := u.DB.ExecContext(ctx, `DELETE FROM sessions WHERE sub = ?`, sub); err != nil {
 		return err
 	}

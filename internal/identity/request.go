@@ -13,6 +13,22 @@ import (
 // principal's role list from authz.Policy.RoleList (verified email, group
 // names, OIDC roles, "users").
 
+func requestClaims(p *Principal) map[string]any {
+	claims := make(map[string]any, len(p.Claims))
+	for k, v := range p.Claims {
+		claims[k] = v
+	}
+	for k, v := range map[string]string{
+		"auth_kind": p.AuthKind, "cred_id": p.CredentialID,
+		"sponsor": p.Sponsor, "delegated_by": p.DelegatedBy,
+	} {
+		if v != "" {
+			claims[k] = v
+		}
+	}
+	return claims
+}
+
 // AuthVars returns the value of request.auth for templates and scripts:
 // username (= sub), sub, email, email_verified, name, picture, claims, and
 // the role list under both "role" and "roles" (§18 C9). Anonymous requests
@@ -25,13 +41,9 @@ func AuthVars(p *Principal, roles []string) map[string]any {
 	for i, r := range roles {
 		rl[i] = r
 	}
-	claims := make(map[string]any, len(p.Claims))
-	for k, v := range p.Claims {
-		claims[k] = v
-	}
 	return map[string]any{
 		"username": p.Sub, "sub": p.Sub, "email": p.Email, "email_verified": p.EmailVerified,
-		"name": p.Name, "picture": p.Picture, "claims": claims, "role": rl, "roles": rl,
+		"name": p.Name, "picture": p.Picture, "claims": requestClaims(p), "role": rl, "roles": rl,
 	}
 }
 
@@ -51,15 +63,16 @@ func AuthSection(p *Principal, roles []string) string {
 	b.WriteString(`<section itemprop="auth" itemscope itemtype="https://pagelove.org/Authorization">`)
 	if p != nil && p.Authenticated {
 		b.WriteString("\n  <section itemprop=\"claims\" itemscope itemtype=\"https://pagelove.org/Claims\">\n")
-		keys := make([]string, 0, len(p.Claims))
-		for k := range p.Claims {
+		claims := requestClaims(p)
+		keys := make([]string, 0, len(claims))
+		for k := range claims {
 			if k != "" && !strings.ContainsAny(k, " \t\n\r\f") {
 				keys = append(keys, k)
 			}
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if v, ok := scalarClaim(p.Claims[k]); ok {
+			if v, ok := scalarClaim(claims[k]); ok {
 				b.WriteString(`    <meta itemprop="` + html.EscapeString(k) + `" content="` + html.EscapeString(v) + "\">\n")
 			}
 		}

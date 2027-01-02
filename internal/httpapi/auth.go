@@ -3,9 +3,11 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,15 +55,55 @@ func (p *Public) authEndpoint(w http.ResponseWriter, r *http.Request, rc *reqCtx
 	return true
 }
 
-// principal resolves the requester, issuing an anonymous session cookie on
-// first contact and whenever the presented session is expired or no longer
-// valid (R-PERM-64, R-PERM-65).
-func (p *Public) principal(w http.ResponseWriter, r *http.Request, s *site.Site) *identity.Principal {
+// Only agent credentials suppress session fallback (R-PERM-71).
+func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (*identity.Principal, error) {
+	s := rc.site
+	// Application-defined headers remain visible to triggers. Only an
+	// agent bearer displaces the visitor's session, even if it is invalid.
+	values := r.Header.Values("Authorization")
+	var kept []string
+	stripped := false
+	for _, value := range values {
+		fields := strings.Fields(value)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") {
+			token := fields[1]
+			if strings.HasPrefix(token, "pk_") {
+				// Never expose authoring keys to the site (ADR-0006), while
+				// keeping other Authorization values and scanning for agent tokens.
+				stripped = true
+				continue
+			}
+			if strings.HasPrefix(token, "agt_") {
+				rc.stateless = true
+				r.Header = r.Header.Clone()
+				r.Header.Del("Authorization")
+				if len(values) != 1 || len(fields) != 2 {
+					return nil, identity.ErrInvalidCredentials
+				}
+				if p.ResolvePrincipal == nil {
+					return s.Users.ResolveBearer(r.Context(), token)
+				}
+				return identity.Anonymous(""), nil
+			}
+		}
+		kept = append(kept, value)
+	}
+	if stripped {
+		r.Header = r.Header.Clone()
+		if len(kept) == 0 {
+			r.Header.Del("Authorization")
+		} else {
+			r.Header["Authorization"] = kept
+		}
+	}
 	if p.ResolvePrincipal != nil {
-		return p.ResolvePrincipal(w, r, s)
+		return p.ResolvePrincipal(w, r, s), nil
 	}
 	if pr := p.devPrincipal(r, s); pr != nil {
-		return pr
+		return pr, nil
+	}
+	if r.URL.Path == metadataPath && p.agentSignIn(r, rc) {
+		return identity.Anonymous(""), nil
 	}
 	pol := p.cookiePolicy(r, s)
 	pr, st := s.Users.ResolveSession(r.Context(), pol.SessionCookie(r))
@@ -69,7 +111,64 @@ func (p *Public) principal(w http.ResponseWriter, r *http.Request, s *site.Site)
 		pr = identity.Anonymous(identity.NewSessionID())
 		pol.Write(w, pr.Session, identity.AnonymousCookieTTL)
 	}
-	return pr
+	return pr, nil
+}
+
+const metadataPath = "/.well-known/oauth-protected-resource"
+const privateNoStore = "private, no-store"
+
+func (p *Public) origin(r *http.Request) string {
+	if identity.IsTLS(r, p.TrustProxy) {
+		return "https://" + r.Host
+	}
+	return "http://" + r.Host
+}
+
+// Only sites holding credentials advertise agent sign-in (R-PERM-55).
+func (p *Public) agentSignIn(r *http.Request, rc *reqCtx) bool {
+	if rc.agents == nil {
+		on := p.ResolvePrincipal == nil && rc.site.Users.AgentsInUse(r.Context())
+		rc.agents = &on
+	}
+	return *rc.agents
+}
+
+// RFC 9728 §5.1. Keep the PageLove denial document intact.
+func (p *Public) challenge(h http.Header, r *http.Request) {
+	// An application trigger may already have issued its own challenge.
+	if h.Get("WWW-Authenticate") == "" {
+		h.Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q, resource_metadata=%q`, r.Host, p.origin(r)+metadataPath))
+	}
+	link := `<` + metadataPath + `>; rel="oauth-protected-resource"`
+	h.Set("Link", link)
+	h.Set("Cache-Control", privateNoStore)
+	h.Set("Vary", "Authorization")
+}
+
+// protectedResource serves RFC 9728 metadata outside document authorization.
+func (p *Public) protectedResource(w http.ResponseWriter, r *http.Request, rc *reqCtx) {
+	h := w.Header()
+	h.Set("Cache-Control", privateNoStore)
+	h.Set("Vary", "Host")
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		h.Set("Allow", "GET, HEAD")
+		p.fail(w, r, rc, errdoc.New(http.StatusMethodNotAllowed, "MethodNotAllowed", "metadata accepts GET and HEAD"))
+		return
+	}
+	set := rc.site.Settings()
+	origin := p.origin(r)
+	agent := map[string]any{"methods": []string{"bearer"}, "knock_mode": "closed"}
+	meta := map[string]any{"resource": origin, "bearer_methods_supported": []string{"header"}, "pagelike_agent_auth": agent}
+	if hasOIDC(set) {
+		meta["authorization_servers"] = []string{identity.NormalizeIssuer(set.OIDC.Issuer)}
+	}
+	body, _ := json.Marshal(meta)
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		w.Write(body)
+	}
 }
 
 // devPrincipal implements the development impersonation header. It is only
@@ -137,14 +236,10 @@ func hasIdentityProvider(r *http.Request, s *site.Site) bool {
 
 // rpConfig builds the site's relying-party configuration for this request.
 func (p *Public) rpConfig(r *http.Request, set site.Settings) identity.RPConfig {
-	scheme := "http"
-	if identity.IsTLS(r, p.TrustProxy) {
-		scheme = "https"
-	}
 	return identity.RPConfig{
 		Issuer: set.OIDC.Issuer, ClientID: set.OIDC.ClientID, ClientSecret: set.OIDC.ClientSecret,
 		Scopes: strings.Fields(set.OIDC.Scopes), RolesClaim: set.OIDC.RolesClaim,
-		RedirectURL: scheme + "://" + r.Host + set.CallbackPath,
+		RedirectURL: p.origin(r) + set.CallbackPath,
 	}
 }
 
@@ -397,6 +492,18 @@ func (p *Public) pagelikeAPI(w http.ResponseWriter, r *http.Request, rc *reqCtx)
 		out := map[string]any{"authenticated": pr.Authenticated, "site": rc.site.Name}
 		if pr.Authenticated {
 			out["sub"], out["email"], out["email_verified"], out["name"], out["roles"] = pr.Sub, pr.Email, pr.EmailVerified, pr.Name, pr.Roles
+			if pr.CredentialID != "" {
+				out["cred_id"] = pr.CredentialID
+			}
+			if pr.Label != "" {
+				out["label"] = pr.Label
+			}
+			if pr.Sponsor != "" {
+				out["sponsor"] = pr.Sponsor
+			}
+			if pr.DelegatedBy != "" {
+				out["delegated_by"] = pr.DelegatedBy
+			}
 			if pr.Picture != "" {
 				out["picture"] = pr.Picture
 			}
@@ -409,7 +516,10 @@ func (p *Public) pagelikeAPI(w http.ResponseWriter, r *http.Request, rc *reqCtx)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		json.NewEncoder(w).Encode(out)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			json.NewEncoder(w).Encode(out)
+		}
 	case "login":
 		if !rc.site.Users.HasPasswordAccounts(r.Context()) {
 			p.fail(w, r, rc, errdoc.New(http.StatusNotFound, "NoLocalAccounts", "this site has no password accounts"))
