@@ -169,7 +169,9 @@ func (p *Public) agentError(w http.ResponseWriter, r *http.Request, rc *reqCtx, 
 	if media := agentJSON(r); media != "" {
 		w.Header().Set("Content-Type", media)
 		w.WriteHeader(e.Status)
-		json.NewEncoder(w).Encode(map[string]string{"error": e.Kind, "error_description": e.Message})
+		if r.Method != http.MethodHead {
+			json.NewEncoder(w).Encode(map[string]string{"error": e.Kind, "error_description": e.Message})
+		}
 		return
 	}
 	p.fail(w, r, rc, e)
@@ -230,6 +232,8 @@ func (p *Public) agentRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 	return nil
 }
 
+const knockMethodHint = "use POST /-pagelike/agent/knock with JSON or form fields: sub, label, purpose, optional invite, roles, resources, methods (send Accept: application/json for JSON responses)"
+
 func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx, route []string, a identity.Admission) error {
 	ctx, u := r.Context(), rc.site.Users
 	switch {
@@ -262,6 +266,9 @@ func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 			writeAgent(w, r, 202, "AgentKnock", false, item)
 		}
 		return nil
+	case len(route) == 1:
+		w.Header().Set("Allow", http.MethodPost)
+		return errdoc.New(http.StatusMethodNotAllowed, "MethodNotAllowed", knockMethodHint)
 	case len(route) == 2 && r.Method == "GET":
 		if rc.continuation == "" {
 			return identity.ErrInvalidCredentials
