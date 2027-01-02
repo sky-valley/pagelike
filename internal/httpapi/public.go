@@ -55,9 +55,10 @@ type Public struct {
 
 // reqCtx carries per-request state.
 type reqCtx struct {
-	site      *site.Site
-	principal *identity.Principal
-	host      string
+	site         *site.Site
+	principal    *identity.Principal
+	host         string
+	continuation string
 }
 
 // Methods pagelike implements on the public plane (sent in Allow on 405).
@@ -90,7 +91,14 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 			w.Header().Del("Set-Cookie")
 		}
 		if status == http.StatusUnauthorized {
-			p.challenge(w.Header(), r)
+			p.challenge(w.Header(), r, s)
+		}
+		if strings.HasPrefix(r.URL.Path, agentPath) {
+			h := w.Header()
+			h.Del("Set-Cookie")
+			h.Set("Cache-Control", privateNoStore)
+			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+			h.Set("Vary", "Authorization, Accept")
 		}
 	}
 	var authErr error
@@ -105,6 +113,10 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 		}
 	}()
 	if authErr != nil {
+		if strings.HasPrefix(r.URL.Path, agentPath) {
+			p.agentError(w, r, rc, authErr)
+			return
+		}
 		p.fail(w, r, rc, engine.Denied(nil, r.URL.Path))
 		return
 	}
@@ -121,7 +133,7 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 		p.protectedResource(w, r, rc)
 		return
 	}
-	if clean == "/-pagelike/whoami" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if (clean == "/-pagelike/whoami" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) || strings.HasPrefix(clean, agentPath) {
 		p.pagelikeAPI(w, r, rc)
 		return
 	}

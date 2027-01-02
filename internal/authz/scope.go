@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sky-valley/pagelike/internal/identity"
@@ -45,4 +46,49 @@ func ScopeAllows(sc *identity.ScopeCeiling, req *Request) bool {
 
 func directoryGlob(pattern string) bool {
 	return strings.HasSuffix(pattern, "/*") || strings.HasSuffix(pattern, "/**")
+}
+
+// GlobCovers proves containment for identical patterns, literal children,
+// and literal prefixes followed by a wildcard. Other cases fail closed.
+// Work on parsed tokens so escapes and alternatives cannot widen a prefix.
+func GlobCovers(parent, child string) bool {
+	p, c := CompileGlob(parent), CompileGlob(child)
+	if parent == "" || child == "" || p.literal || c.literal {
+		return false
+	}
+	if parent == child {
+		return true
+	}
+	for _, seq := range c.alts {
+		var literal []rune
+		for _, tok := range seq {
+			if tok.kind != gLit {
+				break
+			}
+			literal = append(literal, tok.r)
+		}
+		if len(literal) == len(seq) && p.Match(string(literal)) {
+			continue
+		}
+		covered := false
+		for _, alt := range p.alts {
+			if len(alt) == 0 || alt[len(alt)-1].kind != gAny {
+				continue
+			}
+			n := len(alt) - 1
+			if n <= len(literal) && slices.Equal(alt[:n], seq[:n]) {
+				// A child may also cover a bare directory. A parent with
+				// the same prefix must cover that extra match as well.
+				if directoryGlob(child) && !directoryGlob(parent) && n == len(literal) {
+					continue
+				}
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
 }

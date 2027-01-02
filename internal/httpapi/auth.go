@@ -68,11 +68,15 @@ func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (
 		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") {
 			token := fields[1]
 			// Application-defined bearer headers remain available to triggers.
-			if strings.HasPrefix(token, "agt_") || strings.HasPrefix(token, "pk_") {
+			if strings.HasPrefix(token, "agt_") || strings.HasPrefix(token, "pk_") ||
+				strings.HasPrefix(token, "kct_") || strings.HasPrefix(token, "inv_") {
 				r.Header = r.Header.Clone()
 				r.Header.Del("Authorization")
 				if len(fields) != 2 {
 					return nil, identity.ErrInvalidCredentials
+				}
+				if strings.HasPrefix(token, "kct_") && strings.HasPrefix(r.URL.Path, knockPath+"/") {
+					rc.continuation = token
 				}
 				if strings.HasPrefix(token, "agt_") && p.ResolvePrincipal == nil {
 					return s.Users.ResolveBearer(r.Context(), token)
@@ -102,6 +106,8 @@ func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (
 	return pr, nil
 }
 
+const agentPath = "/-pagelike/agent/"
+const knockPath = agentPath + "knock"
 const metadataPath = "/.well-known/oauth-protected-resource"
 const privateNoStore = "private, no-store"
 
@@ -112,13 +118,24 @@ func (p *Public) origin(r *http.Request) string {
 	return "http://" + r.Host
 }
 
+func effectiveKnockMode(s *site.Site) string {
+	a, err := s.Settings().AgentAuth.Admission()
+	if err != nil {
+		return "closed"
+	}
+	return a.Mode
+}
+
 // RFC 9728 §5.1. Keep the PageLove denial document intact.
-func (p *Public) challenge(h http.Header, r *http.Request) {
+func (p *Public) challenge(h http.Header, r *http.Request, s *site.Site) {
 	// An application trigger may already have issued its own challenge.
 	if h.Get("WWW-Authenticate") == "" {
 		h.Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q, resource_metadata=%q`, r.Host, p.origin(r)+metadataPath))
 	}
 	link := `<` + metadataPath + `>; rel="oauth-protected-resource"`
+	if effectiveKnockMode(s) != "closed" {
+		link += `, <` + knockPath + `>; rel="agent-knock"`
+	}
 	h.Set("Link", link)
 	h.Set("Cache-Control", privateNoStore)
 	h.Set("Vary", "Authorization")
@@ -135,8 +152,12 @@ func (p *Public) protectedResource(w http.ResponseWriter, r *http.Request, rc *r
 		return
 	}
 	set := rc.site.Settings()
+	mode := effectiveKnockMode(rc.site)
 	origin := p.origin(r)
-	agent := map[string]any{"methods": []string{"bearer"}, "knock_mode": "closed"}
+	agent := map[string]any{"methods": []string{"bearer"}, "knock_mode": mode}
+	if mode != "closed" {
+		agent["knock_endpoint"] = origin + knockPath
+	}
 	meta := map[string]any{"resource": origin, "bearer_methods_supported": []string{"header"}, "pagelike_agent_auth": agent}
 	if hasOIDC(set) {
 		meta["authorization_servers"] = []string{identity.NormalizeIssuer(set.OIDC.Issuer)}
@@ -431,7 +452,11 @@ func denialDocument(r *http.Request, rc *reqCtx, e *errdoc.Error) (body string, 
 		set := rc.site.Settings()
 		login, logout = set.LoginPath, set.LogoutPath
 	}
-	return e.RenderDenial(login, logout), true
+	body = e.RenderDenial(login, logout)
+	if e.Status == http.StatusUnauthorized && effectiveKnockMode(rc.site) != "closed" {
+		body = strings.Replace(body, "</head>", `<link rel="agent-knock" href="`+knockPath+`"></head>`, 1)
+	}
+	return body, true
 }
 
 func (p *Public) loginForm(w http.ResponseWriter, r *http.Request, rc *reqCtx, msg string, status int) {
@@ -465,6 +490,10 @@ input,button{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #b
 // pagelikeAPI serves pagelike-specific endpoints under /-pagelike/. They
 // never shadow PageLove paths.
 func (p *Public) pagelikeAPI(w http.ResponseWriter, r *http.Request, rc *reqCtx) {
+	if strings.HasPrefix(r.URL.Path, agentPath) {
+		p.agentAPI(w, r, rc)
+		return
+	}
 	switch strings.TrimPrefix(r.URL.Path, "/-pagelike/") {
 	case "whoami":
 		pr := rc.principal

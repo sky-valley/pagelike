@@ -290,3 +290,19 @@ func TestImportRawFollowsALinkedSourceDirectory(t *testing.T) {
 		t.Fatalf("imported %d documents (%d stored) through a linked source directory, want 2", len(m.Documents), len(docs))
 	}
 }
+
+func TestImportRawClosesKnockMode(t *testing.T) {
+	ctx := context.Background()
+	_, s := newEmptySite(t, "raw-closed")
+	if err := s.UpdateSettings(ctx, func(cur *Settings) { cur.AgentAuth.KnockMode = "open" }); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	mustWriteFile(t, filepath.Join(src, "index.html"), []byte("<p>hi</p>"))
+	if _, err := ImportRaw(ctx, s, src); err != nil {
+		t.Fatalf("ImportRaw: %v", err)
+	}
+	if got := s.Settings().AgentAuth.KnockMode; got != "closed" {
+		t.Fatalf("KnockMode = %q after ImportRaw, want closed", got)
+	}
+}

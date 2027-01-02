@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sky-valley/pagelike/internal/authz"
 	"github.com/sky-valley/pagelike/internal/identity"
+	"github.com/sky-valley/pagelike/internal/site"
 )
 
 const tokenUsage = `  pagelike token    create --site NAME --sub SUB [--roles a,b] [--resources /a/*,/b] [--methods GET,PUT]
@@ -92,4 +95,142 @@ func cmdToken(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	return nil
+}
+
+const agentUsage = `  pagelike agent    config --site NAME [--knock-mode closed|invite-only|open] [--max-pending N]
+                    [--knock-ttl DUR] [--default-worker-ttl DUR] [--max-child-ttl DUR] [--allow-bearer-knock=true|false]
+  pagelike knock    list --site NAME | deny --site NAME KNOCK_ID
+  pagelike knock    approve --site NAME KNOCK_ID --code XXXX-XXXX --digest sha256:...
+                    [--sub SUB] [--roles a,b] [--resources /work/*] [--methods GET,PUT] [--ttl 4h]
+`
+
+func cmdAgent(args []string, stdout, stderr io.Writer) error {
+	if len(args) < 2 {
+		return errors.New(agentUsage)
+	}
+	action := args[0] + " " + args[1]
+	fs := flag.NewFlagSet(action, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	data := fs.String("data", defaultData(), "data directory")
+	name := fs.String("site", "", "site")
+	var opts site.AgentAuthSettings
+	var grant identity.CredentialOptions
+	var code, digest, roles, methods, resources string
+	count := 0
+	switch action {
+	case "agent config":
+		fs.StringVar(&opts.KnockMode, "knock-mode", "", "knock mode")
+		fs.IntVar(&opts.MaxPending, "max-pending", 0, "pending limit")
+		fs.StringVar(&opts.KnockTTL, "knock-ttl", "", "pairing lifetime")
+		fs.StringVar(&opts.DefaultWorkerTTL, "default-worker-ttl", "", "worker lifetime")
+		fs.StringVar(&opts.MaxChildTTL, "max-child-ttl", "", "maximum delegated lifetime")
+		fs.BoolVar(&opts.AllowBearerKnock, "allow-bearer-knock", false, "enable bearer pairing")
+	case "knock approve":
+		count = 1
+		fs.StringVar(&code, "code", "", "pairing code supplied by the requester")
+		fs.StringVar(&digest, "digest", "", "approval digest from the reviewed knock")
+		fs.StringVar(&grant.Sub, "sub", "", "approved subject")
+		fs.StringVar(&roles, "roles", "", "roles")
+		fs.StringVar(&methods, "methods", "", "methods")
+		fs.StringVar(&resources, "resources", "", "resource globs")
+		fs.DurationVar(&grant.TTL, "ttl", 4*time.Hour, "worker lifetime")
+	case "knock deny":
+		count = 1
+	case "knock list":
+	default:
+		return errors.New(agentUsage)
+	}
+	if fs.Parse(reorder(args[2:])) != nil || *name == "" || fs.NArg() != count {
+		return errors.New(agentUsage)
+	}
+	flags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { flags[f.Name] = true })
+	ctx := context.Background()
+	reg, st, err := openSite(ctx, *data, *name)
+	if err != nil {
+		return err
+	}
+	defer reg.Close()
+	a := st.Settings().AgentAuth
+	switch action {
+	case "agent config":
+		if flags["knock-mode"] {
+			a.KnockMode = opts.KnockMode
+		}
+		if flags["max-pending"] {
+			a.MaxPending = opts.MaxPending
+		}
+		if flags["knock-ttl"] {
+			a.KnockTTL = opts.KnockTTL
+		}
+		if flags["default-worker-ttl"] {
+			a.DefaultWorkerTTL = opts.DefaultWorkerTTL
+		}
+		if flags["max-child-ttl"] {
+			a.MaxChildTTL = opts.MaxChildTTL
+		}
+		if flags["allow-bearer-knock"] {
+			a.AllowBearerKnock = opts.AllowBearerKnock
+		}
+		if _, err := a.Admission(); err != nil {
+			return err
+		}
+		if opts.KnockMode == "open" {
+			fmt.Fprintln(stderr, "warning: open knock mode lets anyone request access. Verify each pairing code and requested grant.")
+		}
+		if err := st.UpdateSettings(ctx, func(s *site.Settings) { s.AgentAuth = a }); err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(a)
+	case "knock list":
+		knocks, err := st.Users.ListKnocks(ctx)
+		if err != nil {
+			return err
+		}
+		for _, k := range knocks {
+			g := k.Grant
+			fmt.Fprintf(stdout, "%s\t%s\tsub=%s\tauth_kind=%s\tdigest=%s\texpires=%s\tuntrusted label=%q purpose=%q roles=%q resources=%q methods=%q\n", k.ID, k.Status, g.Sub, k.AuthKind, k.ApprovalDigest(),
+				time.UnixMilli(k.ExpiresMS).UTC().Format(time.RFC3339), g.Label, k.Message, g.Roles, g.Resources, g.Methods)
+		}
+		return nil
+	}
+	k, err := st.Users.GetKnock(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	by := identity.Approver{Sub: "cli"}
+	if action == "knock deny" {
+		_, err = st.Users.DenyKnock(ctx, k.ID, k.Version, by)
+		return err
+	}
+	if code == "" {
+		return errors.New("knock approve requires --code from the requester")
+	}
+	if digest == "" {
+		return errors.New("knock approve requires --digest sha256:... from knock list")
+	}
+	if flags["sub"] && identity.ValidateSub(grant.Sub) != nil {
+		return identity.ErrInvalidSub
+	}
+	if flags["roles"] {
+		grant.Roles = append([]string{}, identity.SplitRoles(roles)...)
+	}
+	if flags["methods"] {
+		grant.Methods = append([]string{}, splitList(methods)...)
+	}
+	if flags["resources"] {
+		grant.Resources = append([]string{}, splitList(resources)...)
+	}
+	if !flags["ttl"] {
+		grant.TTL = 0
+	} else if grant.TTL < time.Millisecond {
+		return identity.ErrGrant
+	}
+	policy, err := a.Admission()
+	if err != nil {
+		return err
+	}
+	policy.GlobCovers = authz.GlobCovers
+	_, err = st.Users.ApproveKnock(ctx, k.ID, k.Version, code, digest, by, policy, grant)
+	return err
 }
