@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -143,5 +145,68 @@ func TestExportImportRoundTrip(t *testing.T) {
 	a2, _ := dst.Store.AuthoredDigest(ctx)
 	if a1 != a2 {
 		t.Fatalf("authored baseline differs after import: %s vs %s", a1, a2)
+	}
+}
+
+func TestImportRawServesIndexesAndForks(t *testing.T) {
+	in := newInstance(t, "raw")
+	src := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(src, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("rules.html", openRules)
+	write("index.html", `<!DOCTYPE html><html><head><link rel="stylesheet" href="/assets/style.css"></head><body><ul id="items"></ul></body></html>`)
+	write("assets/style.css", "ul { list-style: none; }")
+	write("assets/app.js", "window.ready = true;")
+	write("img/logo.png", "\x89PNG\r\n\x1a\nfake")
+	write(".git/HEAD", "ref: refs/heads/main")
+
+	ctx := context.Background()
+	st, err := in.reg.Get(ctx, "raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := site.ImportRaw(ctx, st, src); err != nil {
+		t.Fatalf("ImportRaw: %v", err)
+	}
+
+	// Serve HTML and assets with inferred Content-Types.
+	if code, h, body := in.do("GET", "raw.localhost", "/index.html", nil, ""); code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/html") || !strings.Contains(body, `id="items"`) {
+		t.Fatalf("GET /index.html = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, h, body := in.do("GET", "raw.localhost", "/assets/style.css", nil, ""); code != 200 || h.Get("Content-Type") != "text/css" || body != "ul { list-style: none; }" {
+		t.Fatalf("GET /assets/style.css = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, h, body := in.do("GET", "raw.localhost", "/assets/app.js", nil, ""); code != 200 || h.Get("Content-Type") != "text/javascript" || body != "window.ready = true;" {
+		t.Fatalf("GET /assets/app.js = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, h, body := in.do("GET", "raw.localhost", "/img/logo.png", nil, ""); code != 200 || h.Get("Content-Type") != "image/png" || body != "\x89PNG\r\n\x1a\nfake" {
+		t.Fatalf("GET /img/logo.png = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, _, _ := in.do("GET", "raw.localhost", "/.git/HEAD", nil, ""); code != 404 {
+		t.Fatalf("expected .git/HEAD to be skipped, got %d", code)
+	}
+
+	// AuthorizationRule in rules.html was indexed: public selector POST works.
+	if code, _, body := in.do("POST", "raw.localhost", "/index.html", map[string]string{"Range": "selector=#items"}, `<li id="i1">hello</li>`); code != 206 {
+		t.Fatalf("public POST after raw import = %d %s", code, body)
+	}
+	if code, _, body := in.do("GET", "raw.localhost", "/index.html", nil, ""); code != 200 || !strings.Contains(body, "hello") {
+		t.Fatalf("GET after POST = %d %s", code, body)
+	}
+
+	// Forking from the raw-imported site copies authored baseline without participant writes.
+	if _, err := site.Fork(ctx, in.reg, "raw", "raw-fork", "forked"); err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	if code, _, body := in.do("GET", "raw-fork.localhost", "/index.html", nil, ""); code != 200 || strings.Contains(body, "hello") {
+		t.Fatalf("fork leaked participant state: %d %s", code, body)
 	}
 }

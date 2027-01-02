@@ -114,7 +114,7 @@ instead of the dropped history.
 
 ```sh
 pagelike export  --site NAME --out DIR
-pagelike import  --site NAME --in DIR [--create]
+pagelike import  --site NAME --in DIR [--create] [--raw]
                   [--authored-from-live]
 pagelike fork    --from SRC --to DST [--note TEXT]
 pagelike backup  --out DIR
@@ -122,7 +122,10 @@ pagelike migrate --from-dav <PageLove WebDAV URL> --key-file FILE
                   --out DIR [--import --site NAME]
 ```
 
-`pagelike backup` writes an online-consistent copy of every site
+`pagelike import --raw` seeds an empty site directly from a plain
+directory of HTML, CSS, JS, and asset files without a
+`pagelike-export.json` manifest (dotfiles and `.git` are skipped;
+symlinks are rejected). `pagelike backup` writes an online-consistent copy of every site
 database (`VACUUM INTO`) plus the blobs it names and the control database.
 It only reads the data directory, so it runs beside a serving pagelike.
 Restore by stopping pagelike and copying the backup directory over

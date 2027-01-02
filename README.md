@@ -209,6 +209,7 @@ data/
 pagelike backup --out /backups/pagelike-$(date +%F)            # consistent online snapshot
 pagelike export --site demo --out ./demo-export                # a site as plain files
 pagelike import --site demo2 --in ./demo-export --create
+pagelike import --site demo3 --in ./plain-html-dir --raw --create
 pagelike events prune --site demo --older-than 10m             # drop old stream events
 ```
 
