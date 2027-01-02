@@ -41,8 +41,9 @@ Changed:
   document, a queried element and what a selector found are searched below
   themselves only, as before. A program that wrapped its input to reach the
   top element (`Document.parse("<div>" + body + "</div>")`) reads the same
-  as before, and still needs the wrapper to count how many elements it was
-  given ([R-SESSEL-211](docs/spec/sessel.md), LO-17).
+  as before, at the cost in operations it had before, and still needs the
+  wrapper to count how many elements it was given
+  ([R-SESSEL-211](docs/spec/sessel.md), LO-17).
 
 ## v0.7.0 — 2026-12-29
 
