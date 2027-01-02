@@ -234,6 +234,36 @@ cases:
           status: 200
           body_json: TypeError
 
+  - id: sessel.query.new.doc-parse-root
+    title: Document.parse fragment root is reachable via sub-select
+    feature: element parsing
+    evidence: inferred
+    source: "spec R-SESSEL-244; DOMParser / Document.querySelectorAll root-matching semantics"
+    live: false
+    notes: R-SESSEL-244, R-SESSEL-211. A parsed document's root element matches sub-select while Element.fromString still searches descendants only.
+    steps:
+      - name: fragment root matches sub-select and keeps element getters
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/product.html"
+          headers: {Content-Type: "text/sessel"}
+          body: |
+            let doc = Document.parse("<div class='card'><p>Hello</p></div>");
+            let el = Element.fromString("<div class='card'><p>Hello</p></div>");
+            [
+              doc.${.card}.count(),
+              doc.${.card > p}.first()?.text(),
+              doc.${> p}.first()?.text(),
+              doc.attr("class"),
+              doc.text(),
+              doc.getHTML(),
+              el.${.card}.count()
+            ]
+        expect:
+          status: 200
+          body_json: [1, Hello, Hello, card, Hello, "<p>Hello</p>", 0]
+
   - id: sessel.query.new.unquoted-ident-fallback
     title: "An unbound unquoted attribute value falls back to the literal ([type=checkbox])"
     feature: construction
