@@ -15,6 +15,7 @@ import (
 )
 
 type KnockRequest struct {
+	Proof                       *SignatureProof
 	Sub, Label, Message, Invite string
 	Roles, Resources, Methods   []string
 }
@@ -100,6 +101,9 @@ func expireKnocks(ctx context.Context, tx *sql.Tx, now time.Time) error {
 }
 
 func (u *Users) CreateKnock(ctx context.Context, a Admission, in KnockRequest) (*AdmissionResult, error) {
+	if in.Proof == nil && !a.AllowBearerKnock {
+		return nil, ErrAdmission
+	}
 	if a.Mode != "open" && (a.Mode != "invite-only" || in.Invite == "") {
 		return nil, ErrAdmission
 	}
@@ -120,6 +124,18 @@ func (u *Users) CreateKnock(ctx context.Context, a Admission, in KnockRequest) (
 	in.Label = cleanText(in.Label, 64)
 	var out *AdmissionResult
 	err := u.agentCreate(ctx, func(tx *sql.Tx, now time.Time) error {
+		if in.Proof != nil {
+			if err := in.Proof.record(ctx, tx, now); err != nil {
+				return err
+			}
+			var exists bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE key_id=?)", in.Proof.keyID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				return ErrConflict
+			}
+		}
 		if in.Invite != "" {
 			var err error
 			out, err = redeemInvite(ctx, tx, now, a, in)
@@ -138,10 +154,17 @@ func (u *Users) CreateKnock(ctx context.Context, a Admission, in KnockRequest) (
 		k := &Knock{ID: randHex(16), Version: 1, Status: "pending", Message: cleanText(in.Message, 240),
 			Grant:     CredentialOptions{Sub: in.Sub, Label: in.Label, Roles: in.Roles, Resources: in.Resources, Methods: in.Methods},
 			CreatedMS: now.UnixMilli(), ExpiresMS: now.Add(a.KnockTTL).UnixMilli()}
-		k.AuthKind = "bearer"
-		out = &AdmissionResult{Knock: k, ContinuationToken: agentToken("kct_"), UserCode: pairingCode()}
-		_, err := tx.ExecContext(ctx, `INSERT INTO agent_knocks(id,user_code,continuation_hash,sub,label,message,roles,resources,methods,created_ms,expires_ms)
-   VALUES(?,?,?,?,?,?,?,?,?,?,?)`, k.ID, out.UserCode, tokenHash(out.ContinuationToken), in.Sub, in.Label, k.Message, stringArray(in.Roles), stringArray(in.Resources), stringArray(in.Methods), k.CreatedMS, k.ExpiresMS)
+		out = &AdmissionResult{Knock: k, UserCode: pairingCode()}
+		var hash string
+		if in.Proof == nil {
+			k.AuthKind = "bearer"
+			out.ContinuationToken = agentToken("kct_")
+			hash = tokenHash(out.ContinuationToken)
+		} else {
+			k.AuthKind, k.KeyID, k.PublicJWK = "http-sig", in.Proof.keyID, in.Proof.jwk
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_knocks(id,user_code,continuation_hash,auth_kind,key_id,public_jwk,sub,label,message,roles,resources,methods,created_ms,expires_ms)
+   VALUES(?,?,nullif(?,''),?,nullif(?,''),nullif(?,''),?,?,?,?,?,?,?,?)`, k.ID, out.UserCode, hash, k.AuthKind, k.KeyID, k.PublicJWK, in.Sub, in.Label, k.Message, stringArray(in.Roles), stringArray(in.Resources), stringArray(in.Methods), k.CreatedMS, k.ExpiresMS)
 		return err
 	})
 	if err != nil {
@@ -315,6 +338,17 @@ func (u *Users) decideKnock(ctx context.Context, id string, version int, expecte
 // PollKnock never persists a plaintext token. The claim, mint and link
 // either all commit or all roll back, including on quota failure.
 func (u *Users) PollKnock(ctx context.Context, id, token string) (*AdmissionResult, error) {
+	return u.pollKnock(ctx, id, token, nil)
+}
+
+func (u *Users) PollSignedKnock(ctx context.Context, id string, proof *SignatureProof) (*AdmissionResult, error) {
+	if proof == nil {
+		return nil, ErrInvalidCredentials
+	}
+	return u.pollKnock(ctx, id, "", proof)
+}
+
+func (u *Users) pollKnock(ctx context.Context, id, token string, proof *SignatureProof) (*AdmissionResult, error) {
 	var out AdmissionResult
 	err := u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
 		var hash string
@@ -323,7 +357,18 @@ func (u *Users) PollKnock(ctx context.Context, id, token string) (*AdmissionResu
 			return err
 		}
 		out.Knock = k
-		if k.AuthKind != "bearer" {
+		if proof != nil {
+			if k.AuthKind != "http-sig" || k.KeyID != proof.keyID || k.PublicJWK != proof.jwk {
+				return ErrInvalidCredentials
+			}
+			if err := proof.record(ctx, tx, now); err != nil {
+				return err
+			}
+			if k.ClaimedMS != 0 {
+				out.Credential, err = scanCredential(tx.QueryRowContext(ctx, `SELECT `+credentialColumns+` FROM agent_credentials WHERE id=? AND key_id=?`, k.CredentialID, k.KeyID))
+				return err
+			}
+		} else if k.AuthKind != "bearer" {
 			return ErrInvalidCredentials
 		}
 		if k.ClaimedMS == 0 && (k.Status == "pending" || k.Status == "approved") && k.ExpiresMS <= now.UnixMilli() {
@@ -334,7 +379,7 @@ func (u *Users) PollKnock(ctx context.Context, id, token string) (*AdmissionResu
 		if k.Status == "denied" || k.Status == "expired" || k.ClaimedMS != 0 {
 			return nil
 		}
-		if subtle.ConstantTimeCompare([]byte(tokenHash(token)), []byte(hash)) != 1 {
+		if proof == nil && subtle.ConstantTimeCompare([]byte(tokenHash(token)), []byte(hash)) != 1 {
 			return ErrInvalidCredentials
 		}
 		if k.Status == "pending" {
@@ -374,7 +419,7 @@ func (u *Users) PollKnock(ctx context.Context, id, token string) (*AdmissionResu
 		if g.TTL <= 0 {
 			return ErrGrant
 		}
-		out.AccessToken, out.Credential, err = mintBearer(ctx, tx, g, now)
+		out.AccessToken, out.Credential, err = mintCredential(ctx, tx, g, now, proof)
 		if err != nil {
 			return err
 		}

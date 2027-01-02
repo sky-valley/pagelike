@@ -58,7 +58,7 @@ func TestAgentTablesComeWithTheFirstAgentState(t *testing.T) {
 	if err := u.RevokeCredential(ctx, "nobody", true); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("revoking on a site without agents: %v", err)
 	}
-	if _, err := u.CreateKnock(ctx, Admission{Mode: "closed", KnockTTL: time.Minute}, KnockRequest{Sub: "runner"}); !errors.Is(err, ErrAdmission) {
+	if _, err := u.CreateKnock(ctx, Admission{AllowBearerKnock: true, Mode: "closed", KnockTTL: time.Minute}, KnockRequest{Sub: "runner"}); !errors.Is(err, ErrAdmission) {
 		t.Errorf("a knock at a closed door: %v", err)
 	}
 	if err := u.Delete(ctx, "alice"); err != nil {

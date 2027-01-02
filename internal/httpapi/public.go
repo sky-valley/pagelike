@@ -59,6 +59,8 @@ type reqCtx struct {
 	principal    *identity.Principal
 	host         string
 	continuation string
+	proof        *identity.SignatureProof
+	signedInput  *agentInput
 	// stateless: the request showed an agent credential, valid or not, so
 	// its answer sets no cookie and is nobody else's to keep.
 	stateless bool
@@ -85,13 +87,11 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	}
 	// Apply these at commit time, after processors, blob caching, 304
 	// handling and error rendering have finished replacing headers.
+	signed := signedRequest(r.Header)
 	out.beforeWrite = func(status int) {
 		if rc.stateless {
 			w.Header().Set("Cache-Control", privateNoStore)
 			w.Header().Del("Set-Cookie")
-		}
-		if status == http.StatusUnauthorized && p.agentSignIn(r, rc) {
-			p.challenge(w.Header(), r, s)
 		}
 		if strings.HasPrefix(r.URL.Path, agentPath) {
 			h := w.Header()
@@ -100,9 +100,25 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 			h.Set("Vary", "Authorization, Accept")
 		}
+		if status == http.StatusUnauthorized && p.agentSignIn(r, rc) {
+			p.challenge(w.Header(), r, s)
+			if strings.HasPrefix(r.URL.Path, agentPath) {
+				w.Header().Set("Vary", "Authorization, Signature-Input, Accept")
+			}
+		} else if signed && status != http.StatusUnauthorized {
+			h := w.Header()
+			vary := strings.Join(h.Values("Vary"), ", ")
+			if vary != "" {
+				vary += ", "
+			}
+			h.Set("Vary", vary+"Signature-Input")
+		}
 	}
 	var authErr error
 	rc.principal, authErr = p.principal(w, r, rc)
+	if spool, ok := r.Body.(*signedSpool); ok {
+		defer spool.Close()
+	}
 	defer func() {
 		if v := recover(); v != nil {
 			if v == http.ErrAbortHandler {
@@ -117,7 +133,14 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 			p.agentError(w, r, rc, authErr)
 			return
 		}
-		p.fail(w, r, rc, engine.Denied(nil, r.URL.Path))
+		switch {
+		case errors.Is(authErr, identity.ErrInvalidCredentials):
+			authErr = engine.Denied(nil, r.URL.Path)
+		case errors.Is(authErr, identity.ErrQuota):
+			w.Header().Set("Retry-After", "60")
+			authErr = errdoc.New(429, "TooManyRequests", "agent limit reached")
+		}
+		p.fail(w, r, rc, authErr)
 		return
 	}
 	if err := engine.CheckCanonical(rawPath(r)); err != nil {
@@ -446,7 +469,7 @@ func (p *Public) serveBlob(w http.ResponseWriter, r *http.Request, rc *reqCtx, s
 	h.Set("Content-Type", doc.ContentType)
 	h.Set("ETag", doc.ETag)
 	h.Set("Last-Modified", mod.Format(http.TimeFormat))
-	if staticAsset(doc.ContentType) && (rc.principal == nil || rc.principal.AuthKind != "bearer") {
+	if staticAsset(doc.ContentType) && (rc.principal == nil || rc.principal.CredentialID == "") {
 		h.Set("Cache-Control", "public, max-age=300")
 	}
 	switch evalPreconditions(r, doc.ETag, mod) {

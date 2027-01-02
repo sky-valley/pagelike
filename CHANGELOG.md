@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Agents can sign public requests and pair with an Ed25519 public key.
+  Use `pagelike agent keygen` and `pagelike agent sign` locally.
+- Knock approval now requires the reviewed `approval_digest` (CLI `--digest`).
+  Bound invites supply an omitted subject. Agent JSON errors include guidance.
 - Console API keys (`pk_…`) are now hidden from site code (templates,
   composition and triggers) on the public plane, which v0.8.0 did not do.
   Other `Authorization` header values and browser sessions are preserved.

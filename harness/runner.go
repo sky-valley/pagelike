@@ -24,6 +24,7 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/sky-valley/pagelike/internal/dom"
+	"github.com/sky-valley/pagelike/internal/identity"
 	"github.com/sky-valley/pagelike/internal/microdata"
 )
 
@@ -454,6 +455,11 @@ func (rn *run) do(ctx context.Context, as, plane string, req *Request) (*respons
 		hr.ContentLength = 0
 	}
 	env.Limiter.Wait()
+	if cl.signingKey != nil {
+		if err := identity.SignRequest(hr, cl.signingKey, []byte(body), time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	resp, err := env.HTTP.Do(hr)
 	if err != nil {
 		return nil, err
@@ -1074,6 +1080,13 @@ func (rn *run) sseOpen(ctx context.Context, o *SSEOpen, lbl string) {
 	}
 	for k, v := range o.Headers {
 		hr.Header.Set(k, rn.expand(v))
+	}
+	if cl.signingKey != nil {
+		if err := identity.SignRequest(hr, cl.signingKey, nil, time.Now()); err != nil {
+			cancel()
+			rn.fail("%s: sign: %v", lbl, err)
+			return
+		}
 	}
 	s := &stream{cancel: cancel, notify: make(chan struct{}, 1), done: make(chan struct{}), stall: env.StallStream}
 	rn.streams[o.Name] = s
