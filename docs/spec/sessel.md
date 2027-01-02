@@ -1156,7 +1156,8 @@ Maps `.microdata()` over the items (R-SESSEL-233); non-element items → `null`.
 ### R-SESSEL-161 — Sub-select on a List
 `list.${ sel }` runs the selector against each element's subtree and
 concatenates the results in list order (≡ `list.map(el => el.${ sel }).flatten()`);
-non-element items are skipped (inferred). See R-SESSEL-211.
+non-element items are skipped (inferred). See R-SESSEL-211: an item that is
+the top of a built tree matches itself here too (live 2027-01-02).
 
 ---
 
@@ -1295,7 +1296,7 @@ Each source value selects roots to search:
 | String without glob metacharacters | the stored document at that path; nothing if absent or not HTML |
 | String with glob metacharacters (`* ? [ {`) | every stored document whose path matches the glob (R-SESSEL-206), in path order |
 | Element that is a document root (`self`, `prior`, `.document()`, `Pagelove.GET`) | that whole document |
-| other Element / Instance | that element's **descendants** (≡ sub-select, R-SESSEL-211) |
+| other Element / Instance | what a sub-select on that element searches (R-SESSEL-211): its descendants, and the element too when it is the top of a built tree. PageLove refuses an element here (live 2027-01-02: "a from source must be a string or a list of strings"); kept |
 | List | the union of its items, each interpreted by this table |
 | `null` | nothing (inferred) |
 | anything else | `TypeError` |
@@ -1369,16 +1370,39 @@ decision recorded there).
   function: execute", LO-10). In a QUERY, `.execute(path)` matches nothing.
 
 ### R-SESSEL-211 — Sub-select `recv.${ css }`
-Runs the selector in memory against the receiver's **descendants** (the
-receiver itself never matches); combinators are relative to the receiver
-(`product.${ > [itemprop="name"] }` = direct children, `product.${ h1 + p }`).
-Works on queried and constructed elements (including those from
-`Document.parse` and `.content()`), and on Lists (R-SESSEL-161). On `null` →
-`null`. Results keep the provenance of the receiver.
-- **Evidence:** documented ([ELM] §Sub-select). **Confidence:** high /
-  medium (descendants-only).
+Runs the selector in memory against the receiver's subtree; combinators are
+relative to the receiver (`product.${ > [itemprop="name"] }` = direct
+children, `product.${ h1 + p }`). Works on queried and constructed elements
+(including those from `Document.parse` and `.content()`), and on Lists
+(R-SESSEL-161). On `null` → `null`. Results keep the provenance of the
+receiver.
+
+Whether the receiver itself can match depends on where it came from:
+- **The top of a tree the program built** matches: the value `new tag`,
+  `Document.parse`, `Element.fromString` or `.clone()` returned, while it
+  has not been put into another tree.
+  `Document.parse("<li class='a'>x</li>").${ li }` holds one element, the
+  `li`; `:root` matches it too.
+- **Anything else** matches below itself only: a queried element, a stored
+  document from `Pagelove.GET` (its `html` is not among `doc.${ html }`), an
+  element a selector found (even when it is the top of a built tree), and a
+  handle reached from a built value (`.children()`, `.parent()`,
+  `.content()`). Not observed, and as before: an instance of a schema class
+  (`new Product { … }` and its clone), and an element a read resolver or
+  server JavaScript hands to Sessel.
+- **Evidence:** documented ([ELM] §Sub-select: "against an element's
+  subtree"); which receivers match themselves is live-observed.
+  **Confidence:** high.
 - **Live 2026-09-29:** results are stored (immutable) elements even when the
   receiver is constructed; `.children()` returns live, mutable handles.
+- **Live 2027-01-02 (LO-17):** the rule above, for parsed, `fromString`,
+  `new` and cloned roots, a list of them, a stored document, a queried
+  element and a selector's result. Up to v0.7.0 pagelike matched descendants
+  only, always. PageLove refuses three neighbouring forms that pagelike
+  answers (inferred, as before): a sub-select on a handle from `.children()`
+  (PageLove: `TypeError`), a selector that starts with a combinator
+  (PageLove: selector error) and an element as a `from` source
+  (R-SESSEL-205).
 
 ### R-SESSEL-212 — Provenance
 Queried elements carry their source path and document; sub-selections and all
@@ -1562,21 +1586,37 @@ selector results are immutable.
 Parses `html` as an HTML fragment and returns its first top-level element as a
 constructed element. Empty input, or input with no element → `TypeError`.
 (`Element.fromString("<p>hello</p>").getHTML()` → `"hello"`.) Further
-top-level nodes are ignored (inferred).
+top-level nodes are ignored (inferred). The element is the top of a built
+tree, so a sub-select on it can match it (R-SESSEL-211, live 2027-01-02).
 
 ### R-SESSEL-244 — `Document.parse(html)`
 Parses an HTML string into a constructed tree and returns: the `<html>` root
 when the input is a full document (doctype or `<html>` start); otherwise the
 single top-level element of the fragment (`Document.parse("<div class='card'><p>Hello</p></div>").attr("class")`
-→ `"card"`); with zero or several top-level elements, a constructed `<body>`
-wrapping them (inferred). Never raises for malformed HTML (HTML parsing is
-total; inferred).
+→ `"card"`); with zero or several top-level elements, or text beside the
+element, a constructed `<body>` wrapping them (inferred). Never raises for
+malformed HTML (HTML parsing is total; inferred). What it returns is an
+Element and no Document (`isa Document` is `false`), has no parent, and is
+the top of a built tree: a sub-select on it can match it (R-SESSEL-211). The
+wrapping `<body>` is no element of the input and matches nothing.
+- **Live 2027-01-02 (LO-17):** PageLove parses one top-level element as
+  above. Given several it returns the first and drops the rest without a
+  word; given a full document, or text before the element, it fails with
+  "Document.parse() could not find an element in the provided HTML".
+  pagelike keeps what it did (all the elements, the full document, the
+  text): nothing a program can rely on there on PageLove is lost by it. A
+  program that must know how many elements it was given wraps the input
+  (`Document.parse("<div>" + input + "</div>").children().count()`), which
+  reads the same on both.
 
 ### R-SESSEL-245 — Document values
 `Pagelove.GET(path)` of an HTML resource returns a Document: the queried root
 element (with provenance) plus `.metadata()` → Dictionary with `mimetype`,
 `etag`, `created`, `modified`, `size`, `version` (value types inferred:
 Strings, `size`/`version` Integers).
+- **Live 2027-01-02 (LO-17):** PageLove answers `false` to
+  `Pagelove.GET(path) isa Document`. pagelike answers `true`, as the type's
+  documentation reads; kept.
 
 ### R-SESSEL-246 — Blob values
 `Pagelove.GET(path)` of a non-HTML resource returns a Blob: not an Element;

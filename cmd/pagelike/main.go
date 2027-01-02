@@ -38,7 +38,7 @@ Usage:
   pagelike site    set NAME [--frame-ancestors self,https://a.example | none | any] [--image-metadata strip|keep]
   pagelike key     create [--site NAME|*] [--label TEXT] [--ttl 720h] | list | revoke ID
 ` + identityUsage + `  pagelike export  --site NAME --out DIR
-  pagelike import  --site NAME --in DIR [--create]
+  pagelike import  --site NAME --in DIR [--create] [--raw]
   pagelike fork    --from SRC --to DST [--note TEXT]
   pagelike backup  --out DIR
   pagelike migrate --from-dav URL --out DIR [--key-file F] [--import --site NAME]
@@ -329,7 +329,7 @@ func reorder(args []string) []string {
 
 func isBoolFlag(a string) bool {
 	switch strings.TrimLeft(a, "-") {
-	case "verified", "password-stdin", "create", "trust-proxy", "dev-insecure-auth", "authored-from-live", "clear", "client-secret-stdin", "import":
+	case "verified", "password-stdin", "create", "raw", "trust-proxy", "dev-insecure-auth", "authored-from-live", "clear", "client-secret-stdin", "import":
 		return true
 	}
 	return false
@@ -343,6 +343,7 @@ func cmdPortable(cmd string, args []string) error {
 	in := fs.String("in", "", "input directory")
 	state := fs.String("state", "live", "export: live (current documents + authored baseline) or authored")
 	create := fs.Bool("create", false, "import: create the site")
+	raw := fs.Bool("raw", false, "import: load a plain directory of files without pagelike-export.json")
 	authoredFromLive := fs.Bool("authored-from-live", false, "import: treat imported documents as the authored baseline")
 	from := fs.String("from", "", "fork: source site")
 	to := fs.String("to", "", "fork: new site")
@@ -367,7 +368,7 @@ func cmdPortable(cmd string, args []string) error {
 		fmt.Printf("exported %d documents (%s state, version %s) to %s\n", len(m.Documents), m.State, m.Version, *out)
 	case "import":
 		if *in == "" || *siteName == "" {
-			return errors.New("import --site NAME --in DIR [--create]")
+			return errors.New("import --site NAME --in DIR [--create] [--raw]")
 		}
 		var st *site.Site
 		if *create {
@@ -378,11 +379,23 @@ func cmdPortable(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		m, err := site.Import(ctx, st, *in, site.ImportOptions{AuthoredFromLive: *authoredFromLive})
+		var m *site.Manifest
+		if *raw {
+			m, err = site.ImportRaw(ctx, st, *in)
+		} else {
+			m, err = site.Import(ctx, st, *in, site.ImportOptions{AuthoredFromLive: *authoredFromLive})
+		}
 		if err != nil {
+			if *create {
+				reg.Delete(*siteName)
+			}
 			return err
 		}
-		fmt.Printf("imported %d documents into %s; not imported: %s\n", len(m.Documents), *siteName, strings.Join(m.NotExported, "; "))
+		if len(m.NotExported) > 0 {
+			fmt.Printf("imported %d documents into %s; not imported: %s\n", len(m.Documents), *siteName, strings.Join(m.NotExported, "; "))
+		} else {
+			fmt.Printf("imported %d documents into %s\n", len(m.Documents), *siteName)
+		}
 	case "fork":
 		if *from == "" || *to == "" {
 			return errors.New("fork --from SRC --to DST")

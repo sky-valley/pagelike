@@ -32,6 +32,37 @@ cases:
           status: 200
           headers_present: [Set-Cookie]
 
+  - id: authz.identity.http-cookie-not-secure
+    title: Plain HTTP *.localhost requests get a non-Secure session cookie without the __Host- prefix
+    area: permissions-identity
+    feature: sessions
+    evidence: inferred
+    source: "RFC 6265bis §4.1.3.2 (__Host- prefix requires Secure); RFC 6265 §5.4 (HTTP clients omit Secure cookies on http:// even for *.localhost); docs/identity.md §Sessions"
+    confidence: high
+    requires: []
+    live: false
+    notes: Local plain-HTTP development on *.localhost must not emit Secure or __Host-session, so curl, Go http.CookieJar, and Python requests persist sessions over http://.
+    site:
+      files:
+        - path: "${P}/doc.html"
+          body: '<!DOCTYPE html><html><body><h1>T</h1></body></html>'
+        - path: "${P}/rules.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body>
+              <div hidden itemscope itemtype="https://pagelove.org/AuthorizationRule">
+                <meta itemprop="actor" content="*"><meta itemprop="resource" content="${P}/doc.html">
+                <meta itemprop="method" content="GET"><meta itemprop="action" content="allow">
+              </div>
+            </body></html>
+    steps:
+      - name: plain HTTP localhost GET gets pagelike_session without Secure
+        as: anonymous
+        request: {method: GET, path: "${P}/doc.html"}
+        expect:
+          status: 200
+          header_matches: {Set-Cookie: "^pagelike_session=[^;]+; Path=/; Max-Age=[0-9]+; HttpOnly; SameSite=Lax$"}
+
   - id: authz.identity.login-path-redirects
     title: The host login path starts an OpenID Connect authorization-code redirect
     area: permissions-identity

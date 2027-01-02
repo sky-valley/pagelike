@@ -116,13 +116,15 @@
     },
     {
       "name": "import",
-      "summary": "Import a flat export directory into a site.",
+      "summary": "Import a flat export directory, or with --raw a plain directory of files, into an empty site.",
       "flags": [
         {"name": "--site", "type": "string", "required": true},
         {"name": "--in", "type": "path", "required": true},
         {"name": "--create", "type": "bool"},
+        {"name": "--raw", "type": "bool"},
         {"name": "--authored-from-live", "type": "bool"}
-      ]
+      ],
+      "note": "--raw needs no pagelike-export.json: files are stored as a WebDAV PUT would store them, dotfiles are skipped and symbolic links inside the directory are refused."
     },
     {
       "name": "fork",

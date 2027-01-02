@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 // run is the state shared by every evaluator taking part in one top-level
@@ -16,6 +18,11 @@ type run struct {
 	depth  int
 	host   Host
 	cctx   *Dict // the Context object
+
+	// The <body> elements Document.parse made to hold several top-level
+	// nodes. One is no element of the input, so neither it nor a clone of it
+	// is ever the top of a built tree (R-SESSEL-211, 244).
+	wrappers map[*html.Node]bool
 }
 
 // evaluator evaluates one program in one environment.

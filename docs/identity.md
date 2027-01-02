@@ -92,9 +92,15 @@ roles to OpenID users whose provider has no roles claim.
 ## Sessions
 
 Every visitor gets a session cookie on first contact (`__Host-session` on
-HTTPS and `*.localhost`, `pagelike_session` on plain HTTP; `HttpOnly`,
+HTTPS, `pagelike_session` on plain HTTP; `HttpOnly`,
 `Path=/`, no `Domain`, `SameSite=Lax`; `--cookies partitioned` switches to
 `SameSite=None; Secure; Partitioned` for sites embedded in other sites' frames).
+A partitioned site sets that `Secure` `__Host-session` cookie over plain HTTP
+on `localhost` and `*.localhost` too, where browsers take it, so a framed
+site can sign people in on a developer's machine. An HTTP client that keeps
+to RFC 6265 (curl, Go's cookie jar, Python's `requests`) does not send a
+`Secure` cookie back over plain HTTP: test a partitioned site in a browser or
+over HTTPS.
 Anonymous sessions are not stored; they key transient content and SSE echo
 suppression.
 

@@ -2662,6 +2662,13 @@
     [el.${p}.first()?.text(), el.attr("class")]
   expect_json: ["Hello", "card"]
   source: "[TYP] §Document (Document.parse)"
+- id: sessel.expr.new.document-parse-root-select
+  expr: |-
+    let doc = Document.parse("<div class='card'><p>Hello</p></div>");
+    [doc.${.card}.count(), doc.${.card > p}.first()?.text(), doc.${> p}.first()?.text(), doc.${:root}.first()?.attr("class"), doc.attr("class"), doc.text(), doc.getHTML()]
+  expect_json: [1, "Hello", "Hello", "card", "card", "Hello", "<p>Hello</p>"]
+  evidence: live-observed
+  source: "harness/observations/live-2027-01-02-probe-root-trigger/sessel-probe-0102-root-in-trigger.json; harness/observations/live-2027-01-02-probe-root-boundary/sessel-probe-0102-root-boundary.json (LO-17: the root matches .card and :root; PageLove refuses `> p`, which pagelike reads from the receiver)"
 - id: sessel.expr.new.svg-namespace
   expr: |-
     @namespace svg url("http://www.w3.org/2000/svg");

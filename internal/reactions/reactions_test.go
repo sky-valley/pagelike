@@ -337,6 +337,92 @@ Context.response.body = "custom"`)))
 	}
 }
 
+func TestProcessorBodyMutationETagPolicy(t *testing.T) {
+	in := newInstance(t)
+	in.dav("PUT", "/d/doc.html", "<!DOCTYPE html><html><body><h1 id=\"t\">v1</h1></body></html>")
+
+	// 412 on whole-document conditional PUT: enriching the body preserves
+	// the stored document's ETag so clients can retry.
+	in.install("/r/p412.html", processor("/d/*", "PUT", "412", sesselItem("action", `@schema Context url("https://pagelove.org/Context");
+Context.response.body = Context.response.body + "<!-- conflict-hint -->"`)))
+	st, h0, _ := in.pub("GET", "/d/doc.html", nil, "")
+	if st != 200 || h0.Get("ETag") == "" {
+		t.Fatalf("seed get: %d %v", st, h0)
+	}
+	docTag := h0.Get("ETag")
+
+	st, h412, body412 := in.pub("PUT", "/d/doc.html", map[string]string{"If-Match": `"stale"`}, "<!DOCTYPE html><html><body><h1 id=\"t\">v2</h1></body></html>")
+	if st != 412 {
+		t.Fatalf("412 put: got %d %q", st, body412)
+	}
+	if !strings.Contains(body412, "<!-- conflict-hint -->") {
+		t.Fatalf("412 body not enriched: %q", body412)
+	}
+	if got := h412.Get("ETag"); got != docTag {
+		t.Fatalf("412 ETag = %q, want %q", got, docTag)
+	}
+	if got := h412.Get("Content-Length"); got != fmt.Sprintf("%d", len(body412)) {
+		t.Fatalf("412 Content-Length = %q, want %d", got, len(body412))
+	}
+
+	// Retry using the ETag from the enriched 412 succeeds.
+	st, _, b := in.pub("PUT", "/d/doc.html", map[string]string{"If-Match": h412.Get("ETag")}, "<!DOCTYPE html><html><body><h1 id=\"t\">v2</h1></body></html>")
+	if st >= 300 {
+		t.Fatalf("retry put with 412 ETag: %d %s", st, b)
+	}
+
+	// 412 on selector PUT: preserves the addressed element's ETag.
+	st, hElem, _ := in.pub("GET", "/d/doc.html", map[string]string{"Range": "selector=#t"}, "")
+	if st != 206 || hElem.Get("ETag") == "" {
+		t.Fatalf("selector get: %d %v", st, hElem)
+	}
+	elemTag := hElem.Get("ETag")
+	st, hSel412, bodySel412 := in.pub("PUT", "/d/doc.html", map[string]string{"Range": "selector=#t", "If-Match": `"stale"`}, `<h1 id="t">v3</h1>`)
+	if st != 412 || !strings.Contains(bodySel412, "<!-- conflict-hint -->") || hSel412.Get("ETag") != elemTag {
+		t.Fatalf("selector 412: %d etag=%q (want %q) body=%q", st, hSel412.Get("ETag"), elemTag, bodySel412)
+	}
+
+	// 416 Range Not Satisfiable: enriching the body preserves Content-Range.
+	in.install("/r/p416.html", processor("/d/*", "GET", "416", sesselItem("action", `@schema Context url("https://pagelove.org/Context");
+Context.response.body = "custom-416"`)))
+	st, h416, body416 := in.pub("GET", "/d/doc.html", map[string]string{"Range": "bytes=9999-10000"}, "")
+	if st != 416 || body416 != "custom-416" || !strings.HasPrefix(h416.Get("Content-Range"), "bytes */") || h416.Get("Content-Length") != "10" {
+		t.Fatalf("416: %d headers=%v body=%q", st, h416, body416)
+	}
+
+	// 2xx (200 and 206): replacing the body still strips ETag and Content-Range.
+	in.install("/r/p2xx.html", processor("/m/*", "GET", "2xx", sesselItem("action", `@schema Context url("https://pagelove.org/Context");
+Context.response.body = "mutated"`)))
+	in.dav("PUT", "/m/doc.html", "<!DOCTYPE html><html><body><p id=\"p\">hello</p></body></html>")
+	st, h200, b200 := in.pub("GET", "/m/doc.html", nil, "")
+	if st != 200 || b200 != "mutated" || h200.Get("ETag") != "" || h200.Get("Content-Length") != "7" {
+		t.Fatalf("200 mutated: %d headers=%v body=%q", st, h200, b200)
+	}
+	st, h206, b206 := in.pub("GET", "/m/doc.html", map[string]string{"Range": "selector=#p"}, "")
+	if st != 206 || b206 != "mutated" || h206.Get("ETag") != "" || h206.Get("Content-Range") != "" || h206.Get("Content-Length") != "7" {
+		t.Fatalf("206 mutated: %d headers=%v body=%q", st, h206, b206)
+	}
+
+	// Status transition across 2xx <-> 4xx with body replacement still drops ETag.
+	in.install("/r/p2to4.html", processor("/x/*", "GET", "200", sesselItem("action", `@schema Context url("https://pagelove.org/Context");
+Context.response.status = 404;
+Context.response.body = "fabricated-404"`)))
+	in.dav("PUT", "/x/doc.html", "<!DOCTYPE html><html><body><p>orig</p></body></html>")
+	st, h2to4, _ := in.pub("GET", "/x/doc.html", nil, "")
+	if st != 404 || h2to4.Get("ETag") != "" {
+		t.Fatalf("200->404 with body change should drop ETag: %d %v", st, h2to4)
+	}
+
+	in.install("/r/p4to2.html", processor("/y/*", "PUT", "412", sesselItem("action", `@schema Context url("https://pagelove.org/Context");
+Context.response.status = 200;
+Context.response.body = "fabricated-200"`)))
+	in.dav("PUT", "/y/doc.html", "<!DOCTYPE html><html><body><p>orig</p></body></html>")
+	st, h4to2, _ := in.pub("PUT", "/y/doc.html", map[string]string{"If-Match": `"stale"`}, "<p>new</p>")
+	if st != 200 || h4to2.Get("ETag") != "" {
+		t.Fatalf("412->200 with body change should drop ETag: %d %v", st, h4to2)
+	}
+}
+
 // A processor that passes the response through serves the stored bytes
 // (which are the document's serialized form, LO-15).
 func TestPassThroughKeepsStoredBytes(t *testing.T) {

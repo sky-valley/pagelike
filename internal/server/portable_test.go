@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -143,5 +146,141 @@ func TestExportImportRoundTrip(t *testing.T) {
 	a2, _ := dst.Store.AuthoredDigest(ctx)
 	if a1 != a2 {
 		t.Fatalf("authored baseline differs after import: %s vs %s", a1, a2)
+	}
+}
+
+func TestImportRawServesIndexesAndForks(t *testing.T) {
+	in := newInstance(t, "raw")
+	src := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(src, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("rules.html", openRules)
+	write("index.html", `<!DOCTYPE html><html><head><link rel="stylesheet" href="/assets/style.css"></head><body><ul id="items"></ul></body></html>`)
+	write("assets/style.css", "ul { list-style: none; }")
+	write("assets/app.js", "window.ready = true;")
+	write("img/logo.png", "\x89PNG\r\n\x1a\nfake")
+	write(".git/HEAD", "ref: refs/heads/main")
+
+	ctx := context.Background()
+	st, err := in.reg.Get(ctx, "raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := site.ImportRaw(ctx, st, src); err != nil {
+		t.Fatalf("ImportRaw: %v", err)
+	}
+
+	// Serve HTML and assets with inferred Content-Types.
+	if code, h, body := in.do("GET", "raw.localhost", "/index.html", nil, ""); code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/html") || !strings.Contains(body, `id="items"`) {
+		t.Fatalf("GET /index.html = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, h, body := in.do("GET", "raw.localhost", "/assets/style.css", nil, ""); code != 200 || h.Get("Content-Type") != "text/css" || body != "ul { list-style: none; }" {
+		t.Fatalf("GET /assets/style.css = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, h, body := in.do("GET", "raw.localhost", "/assets/app.js", nil, ""); code != 200 || h.Get("Content-Type") != "text/javascript" || body != "window.ready = true;" {
+		t.Fatalf("GET /assets/app.js = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, h, body := in.do("GET", "raw.localhost", "/img/logo.png", nil, ""); code != 200 || h.Get("Content-Type") != "image/png" || body != "\x89PNG\r\n\x1a\nfake" {
+		t.Fatalf("GET /img/logo.png = %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	if code, _, _ := in.do("GET", "raw.localhost", "/.git/HEAD", nil, ""); code != 404 {
+		t.Fatalf("expected .git/HEAD to be skipped, got %d", code)
+	}
+
+	// AuthorizationRule in rules.html was indexed: public selector POST works.
+	if code, _, body := in.do("POST", "raw.localhost", "/index.html", map[string]string{"Range": "selector=#items"}, `<li id="i1">hello</li>`); code != 206 {
+		t.Fatalf("public POST after raw import = %d %s", code, body)
+	}
+	if code, _, body := in.do("GET", "raw.localhost", "/index.html", nil, ""); code != 200 || !strings.Contains(body, "hello") {
+		t.Fatalf("GET after POST = %d %s", code, body)
+	}
+
+	// Forking from the raw-imported site copies authored baseline without participant writes.
+	if _, err := site.Fork(ctx, in.reg, "raw", "raw-fork", "forked"); err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	if code, _, body := in.do("GET", "raw-fork.localhost", "/index.html", nil, ""); code != 200 || strings.Contains(body, "hello") {
+		t.Fatalf("fork leaked participant state: %d %s", code, body)
+	}
+}
+
+// A raw import stores what uploading the same files over WebDAV stores:
+// the same paths, types, bytes and tags, live and as the authored baseline.
+// The import infers and normalizes by itself (it cannot call the engine),
+// so this is what holds the two together.
+func TestImportRawStoresWhatWebDAVPutStores(t *testing.T) {
+	in := newInstance(t, "raw", "dav")
+	files := map[string]string{
+		"index.html":           "<!DOCTYPE html><html><head><title>T</title></head><body><ul id=items><li>one<li>two</ul><p>a &amp; b &lt; c</body></html>",
+		"fragment.html":        "<p id=a>no doctype, no html\n<table><tr><td>x</table>",
+		"upper.HTML":           "<!doctype html><HTML><BODY><DIV CLASS=x>caps</DIV></BODY></HTML>",
+		"old.htm":              "<p>htm</p>",
+		"empty.html":           "",
+		"rules.html":           openRules,
+		"feed.xml":             "<?xml version=\"1.0\"?>\n<feed><entry id=\"1\"/></feed>\n",
+		"img/icon.svg":         "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"5\"/></svg>",
+		"page.xhtml":           "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>x</p></body></html>",
+		"assets/style.css":     "ul { list-style: none; }",
+		"assets/app.js":        "window.ready = true;",
+		"assets/mod.mjs":       "export default 1;",
+		"assets/data.json":     "{\"ok\":true}",
+		"assets/notes.md":      "# notes",
+		"assets/deep/a/b.txt":  "deep",
+		"img/logo.png":         "\x89PNG\r\n\x1a\nfake",
+		"bin/blob.unknownext":  "\x00\x01\x02",
+		"bin/noext":            "no extension",
+		"name with space.html": "<p>space</p>",
+	}
+	src := t.TempDir()
+	for rel, body := range files {
+		full := filepath.Join(src, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		u := url.URL{Path: "/" + rel}
+		if code, _, b := in.do("PUT", "dav-dav.localhost", u.EscapedPath(), nil, body); code != 201 {
+			t.Fatalf("PUT %s = %d %s", rel, code, b)
+		}
+	}
+	ctx := context.Background()
+	raw, _ := in.reg.Get(ctx, "raw")
+	dav, _ := in.reg.Get(ctx, "dav")
+	if _, err := site.ImportRaw(ctx, raw, src); err != nil {
+		t.Fatalf("ImportRaw: %v", err)
+	}
+	rawDocs, err := raw.Store.List(ctx, "/", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	davDocs, err := dav.Store.List(ctx, "/", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawDocs) != len(files) || len(davDocs) != len(files) {
+		t.Fatalf("stored %d by import and %d by WebDAV, want %d", len(rawDocs), len(davDocs), len(files))
+	}
+	for i, r := range rawDocs {
+		d := davDocs[i]
+		if r.Path != d.Path || r.ContentType != d.ContentType || r.ETag != d.ETag || r.Size != d.Size ||
+			r.BlobSHA != d.BlobSHA || string(r.Body) != string(d.Body) {
+			t.Errorf("%s differs:\n import: %s %q etag=%s size=%d blob=%s body=%q\n webdav: %s %q etag=%s size=%d blob=%s body=%q",
+				r.Path, r.Path, r.ContentType, r.ETag, r.Size, r.BlobSHA, r.Body, d.Path, d.ContentType, d.ETag, d.Size, d.BlobSHA, d.Body)
+		}
+	}
+	a1, _ := raw.Store.AuthoredDigest(ctx)
+	a2, _ := dav.Store.AuthoredDigest(ctx)
+	if a1 == "" || a1 != a2 {
+		t.Errorf("authored baseline differs: import %s, WebDAV %s", a1, a2)
 	}
 }

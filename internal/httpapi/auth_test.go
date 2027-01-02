@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -73,7 +75,7 @@ func (b *browser) do(method, path string, form url.Values, hdr ...string) resp {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
 	if b.cookie != "" {
-		req.AddCookie(&http.Cookie{Name: identity.CookieSecure, Value: b.cookie})
+		req.AddCookie(&http.Cookie{Name: identity.CookieInsecure, Value: b.cookie})
 	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	r, err := client.Do(req)
@@ -83,8 +85,8 @@ func (b *browser) do(method, path string, form url.Values, hdr ...string) resp {
 	defer r.Body.Close()
 	data, _ := io.ReadAll(r.Body)
 	for _, c := range r.Cookies() {
-		if c.Name == identity.CookieSecure {
-			if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
+		if c.Name == identity.CookieInsecure {
+			if !c.HttpOnly || c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
 				b.f.t.Errorf("session cookie attributes: %+v", c)
 			}
 			b.cookie = c.Value
@@ -355,6 +357,125 @@ func TestDevAuthBypassIsLoopbackOnly(t *testing.T) {
 	}
 }
 
+func TestSessionCookiePolicy(t *testing.T) {
+	dir := t.TempDir()
+	reg, err := site.NewRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl, err := control.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close(); ctl.Close() })
+
+	s, err := reg.Create(context.Background(), "t", site.Settings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Users.Upsert(context.Background(), identity.User{Sub: "alice"}, "pw"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain HTTP on *.localhost must emit pagelike_session without Secure so
+	// RFC 6265 clients (curl, Go http.CookieJar, Python requests) send it back.
+	plain := httptest.NewServer(server.New(server.Config{Domain: "localhost"}, reg, ctl, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer plain.Close()
+	u, _ := url.Parse(plain.URL)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &net.Dialer{}
+	jarClient := &http.Client{
+		Jar: jar,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, u.Host)
+			},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	base := "http://t.localhost:" + u.Port()
+	loginResp, err := jarClient.PostForm(base+"/auth/login", url.Values{"username": {"alice"}, "password": {"pw"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("login status = %d, want 303", loginResp.StatusCode)
+	}
+	if cks := loginResp.Cookies(); len(cks) != 1 || cks[0].Name != identity.CookieInsecure || cks[0].Secure || !cks[0].HttpOnly || cks[0].Domain != "" || cks[0].Path != "/" {
+		t.Fatalf("plain HTTP localhost cookies = %+v", cks)
+	}
+	whoResp, err := jarClient.Get(base + "/-pagelike/whoami")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whoBody, _ := io.ReadAll(whoResp.Body)
+	whoResp.Body.Close()
+	if got := decode(t, string(whoBody)); got["authenticated"] != true || got["sub"] != "alice" {
+		t.Fatalf("cookie jar did not carry session over plain HTTP *.localhost: %v", got)
+	}
+
+	// Untrusted X-Forwarded-Proto must not upgrade the cookie to Secure.
+	req, _ := http.NewRequest("GET", plain.URL+"/-pagelike/whoami", nil)
+	req.Host = "t.localhost"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	res, err := plain.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if cks := res.Cookies(); len(cks) != 1 || cks[0].Name != identity.CookieInsecure || cks[0].Secure {
+		t.Fatalf("untrusted X-Forwarded-Proto cookies = %+v", cks)
+	}
+
+	// Trusted proxy with X-Forwarded-Proto: https emits __Host-session + Secure
+	// (and SameSite=None; Partitioned when configured).
+	if _, err := reg.Create(context.Background(), "emb", site.Settings{Cookies: "partitioned"}); err != nil {
+		t.Fatal(err)
+	}
+	proxied := httptest.NewServer(server.New(server.Config{Domain: "localhost", TrustProxy: true}, reg, ctl, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer proxied.Close()
+	for _, tc := range []struct {
+		host        string
+		partitioned bool
+		sameSite    http.SameSite
+	}{
+		{"t.localhost", false, http.SameSiteLaxMode},
+		{"emb.localhost", true, http.SameSiteNoneMode},
+	} {
+		req, _ := http.NewRequest("GET", proxied.URL+"/-pagelike/whoami", nil)
+		req.Host = tc.host
+		req.Header.Set("X-Forwarded-Proto", "https")
+		res, err := proxied.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		cks := res.Cookies()
+		if len(cks) != 1 || cks[0].Name != identity.CookieSecure || !cks[0].Secure || !cks[0].HttpOnly ||
+			cks[0].Domain != "" || cks[0].Path != "/" || cks[0].Partitioned != tc.partitioned || cks[0].SameSite != tc.sameSite {
+			t.Fatalf("%s via trusted HTTPS proxy: cookies = %+v", tc.host, cks)
+		}
+	}
+
+	// Direct TLS emits __Host-session + Secure.
+	tlsSrv := httptest.NewTLSServer(server.New(server.Config{Domain: "localhost"}, reg, ctl, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer tlsSrv.Close()
+	req, _ = http.NewRequest("GET", tlsSrv.URL+"/-pagelike/whoami", nil)
+	req.Host = "t.localhost"
+	res, err = tlsSrv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if cks := res.Cookies(); len(cks) != 1 || cks[0].Name != identity.CookieSecure || !cks[0].Secure || !cks[0].HttpOnly || cks[0].Domain != "" || cks[0].Path != "/" {
+		t.Fatalf("direct TLS cookies = %+v", cks)
+	}
+}
+
 func decode(t *testing.T, s string) map[string]any {
 	t.Helper()
 	var out map[string]any
@@ -362,4 +483,101 @@ func decode(t *testing.T, s string) map[string]any {
 		t.Fatalf("%v: %s", err, s)
 	}
 	return out
+}
+
+// A browser that met this site before it stopped marking plain-HTTP
+// localhost cookies Secure still holds a __Host-session cookie, for up to a
+// year, and sends it beside the pagelike_session a sign-in now writes. The
+// cookie the server writes is the one it reads, or that sign-in never takes.
+func TestStaleSecureCookieDoesNotShadowTheSession(t *testing.T) {
+	f := newFixture(t, site.Settings{})
+	if err := f.site.Users.Upsert(context.Background(), identity.User{Sub: "alice"}, "pw"); err != nil {
+		t.Fatal(err)
+	}
+	stale := identity.NewSessionID()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	send := func(method, path string, form url.Values, cookies map[string]string) *http.Response {
+		t.Helper()
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, _ := http.NewRequest(method, f.ts.URL+path, body)
+		req.Host = "t.localhost"
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		for _, name := range []string{identity.CookieSecure, identity.CookieInsecure} {
+			if v := cookies[name]; v != "" {
+				req.AddCookie(&http.Cookie{Name: name, Value: v})
+			}
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	jar := map[string]string{identity.CookieSecure: stale}
+
+	// The stale cookie alone still names the visitor: no new cookie is set.
+	res := send("GET", "/-pagelike/whoami", nil, jar)
+	res.Body.Close()
+	if cks := res.Cookies(); len(cks) != 0 {
+		t.Fatalf("a visitor with a stale %s cookie got another: %+v", identity.CookieSecure, cks)
+	}
+
+	res = send("POST", "/auth/login", url.Values{"username": {"alice"}, "password": {"pw"}}, jar)
+	res.Body.Close()
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("login status = %d, want 303", res.StatusCode)
+	}
+	for _, c := range res.Cookies() {
+		jar[c.Name] = c.Value
+	}
+	if jar[identity.CookieInsecure] == "" || jar[identity.CookieSecure] != stale {
+		t.Fatalf("after sign-in the browser holds %v", jar)
+	}
+	res = send("GET", "/-pagelike/whoami", nil, jar)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if got := decode(t, string(body)); got["authenticated"] != true || got["sub"] != "alice" {
+		t.Fatalf("signed in, but the stale cookie was read instead: %v", got)
+	}
+
+	// Signing out is told apart the same way.
+	res = send("POST", "/auth/logout", url.Values{}, jar)
+	res.Body.Close()
+	for _, c := range res.Cookies() {
+		jar[c.Name] = c.Value
+	}
+	res = send("GET", "/-pagelike/whoami", nil, jar)
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if got := decode(t, string(body)); got["authenticated"] != false {
+		t.Fatalf("signed out, but still: %v", got)
+	}
+}
+
+// A site embedded in another site's frame needs SameSite=None, which a
+// browser takes only with Secure. Browsers count plain-HTTP localhost as
+// secure enough for that, so a partitioned site keeps its Secure cookie
+// there: without it, signing in inside a frame on a developer's machine
+// does nothing.
+func TestPartitionedSiteKeepsItsSecureCookieOnLocalhost(t *testing.T) {
+	f := newFixture(t, site.Settings{Cookies: "partitioned"})
+	for _, host := range []string{"t.localhost", "t.localhost:8787"} {
+		req, _ := http.NewRequest("GET", f.ts.URL+"/-pagelike/whoami", nil)
+		req.Host = host
+		res, err := f.ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		cks := res.Cookies()
+		if len(cks) != 1 || cks[0].Name != identity.CookieSecure || !cks[0].Secure || !cks[0].Partitioned ||
+			cks[0].SameSite != http.SameSiteNoneMode || !cks[0].HttpOnly || cks[0].Path != "/" || cks[0].Domain != "" {
+			t.Errorf("%s: partitioned site over plain HTTP: cookies = %+v", host, cks)
+		}
+	}
 }

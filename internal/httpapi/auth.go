@@ -99,12 +99,21 @@ func relayed(r *http.Request) bool {
 	return false
 }
 
+// cookiePolicy says how this request's session cookie is written. Over plain
+// HTTP it is not Secure, localhost included: a browser would send a Secure
+// cookie back to http://*.localhost, but curl, Go's cookie jar and Python's
+// requests keep RFC 6265 §5.4 and would not, so every later request of theirs
+// was a stranger's. A partitioned site is the exception on localhost: its
+// cookie is SameSite=None, which a browser takes only with Secure, and
+// without it a site framed by another site cannot sign anyone in on a
+// developer's machine.
 func (p *Public) cookiePolicy(r *http.Request, s *site.Site) identity.CookiePolicy {
 	set := s.Settings()
+	partitioned := set.Cookies == "partitioned"
 	return identity.CookiePolicy{
 		Name:        set.SessionCookie,
-		Secure:      identity.IsTLS(r, p.TrustProxy) || isLocalhostName(hostOnly(r.Host)),
-		Partitioned: set.Cookies == "partitioned",
+		Secure:      identity.IsTLS(r, p.TrustProxy) || (partitioned && isLocalhostName(hostOnly(r.Host))),
+		Partitioned: partitioned,
 	}
 }
 
