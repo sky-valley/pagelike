@@ -39,7 +39,10 @@ func (t *Throttle) Allow(key string) bool {
 }
 
 // Fail records a failed attempt.
-func (t *Throttle) Fail(key string) {
+func (t *Throttle) Fail(key string) { t.Take(key) }
+
+// Take checks and records one attempt under the same lock.
+func (t *Throttle) Take(key string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
@@ -58,7 +61,11 @@ func (t *Throttle) Fail(key string) {
 		w = &window{start: now}
 		t.fails[key] = w
 	}
+	if w.n >= t.Max {
+		return false
+	}
 	w.n++
+	return true
 }
 
 // Reset forgets key's failures (after a successful sign-in).

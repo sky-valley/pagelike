@@ -1172,8 +1172,8 @@ finalize(result, method, isSSE):
 
 ### R-PERM-71 — API keys and `Authorization` headers are not end-user identity
 - **pagelike extension.** A valid per-site `agt_` bearer authenticates an
-  agent on the public plane. The token is removed before composition and
-  reactions. It suppresses session fallback even when invalid (401). The
+  agent on the public plane. The server strips `agt_`, `kct_` and `inv_` bearers
+  before composition or reactions and suppresses session fallback. The
   response is `private, no-store` without `Set-Cookie`. Scoped credentials
   can read `/-pagelike/whoami` with GET or HEAD. JSON includes `cred_id`
   and any `label` (display only), `sponsor` and `delegated_by`.
@@ -1532,3 +1532,91 @@ missing from pagelike by a failing case, except where noted.
 > PageLove's docs now describe R-PERM-27/38's behaviour (a selector-scoped
 > Deny beats a page-wide Allow) as theirs. The `.live` siblings that record
 > the opposite (live 2026-09-28) stay until a live run confirms the change.
+
+## Agent admission
+
+This is a pagelike extension. It uses the pairing pattern of RFC 8628,
+the continuation model of RFC 9635 and protected resource discovery from
+RFC 9728. The local cases are `authz.agent.discovery`, `authz.agent.bearer`,
+`authz.agent.directory`, `authz.agent.stream`, `authz.agent.knock`,
+`authz.agent.disabled`, `authz.agent.admission`, `authz.agent.authority` and
+`authz.agent.delegation`.
+
+The default mode is `closed`. Set `pagelike agent config --site NAME
+--knock-mode open` to accept requests or choose `invite-only` to require
+an invite. Both modes add the `agent-knock` link to 401 denials and
+`knock_endpoint` to the protected resource metadata. The flag
+`--allow-bearer-knock=false` disables bearer admission, reports `closed`
+and omits both links. The default pending limit is 64. Knocks expire
+after 15 minutes by default.
+
+All paths below are relative to `/-pagelike/agent/`. Send JSON arrays for
+roles, resources and methods or a URL-encoded form with comma-separated
+lists. Request bodies are limited to 4 KiB. Responses default to HTML
+Microdata and also support `application/json` and `application/ld+json`.
+JSON errors include `error` and a safe `error_description`. Agent 401
+responses vary on `Authorization, Accept`.
+
+For bearer admission use the following steps.
+
+1. POST `knock` with a `sub`, optional `label`, `purpose` and requested
+   scope. A 202 response includes a pairing code, a continuation token
+   and the polling URL in `Location`. Give the reviewer the knock ID and
+   pairing code over a trusted channel. Keep the continuation token private.
+2. Review the subject and requested authority with GET `knocks` or
+   `pagelike knock list --site NAME`. Treat requester-supplied fields as
+   untrusted data. Verify the request and code independently. POST
+   `knocks/ID/approve` with the item's ETag in `If-Match`, the `user_code`,
+   the reviewed item's `approval_digest` and any narrowed grant. Omitted
+   scope fields retain the request. A missing or mismatched digest returns
+   409. Refetch the inbox and review the request again before retrying.
+   POST `knocks/ID/deny` with the same precondition to refuse. A 412
+   supplies a fresh ETag. The CLI equivalents are `pagelike knock approve
+   --site NAME ID --code XXXX-XXXX --digest sha256:...` and
+   `pagelike knock deny --site NAME ID`.
+3. GET `knock/ID` with the continuation token in the Bearer header.
+   Honor `Retry-After` on 202. Approval returns a single 200 with the new
+   access token. Denial returns 403. Expiry or a second claim returns 410.
+   Losing a successful response requires a new request.
+
+R-PERM-APPROVAL (documented, pagelike extension, 2027-01-02). Every
+`AgentKnock` exposes `approval_digest` in JSON and Microdata. Approval
+checks it against the pending row in the decision transaction before
+applying any grant overrides. It is `sha256:` followed by the lowercase
+hex SHA-256 of compact UTF-8 JSON with fields in this order:
+`knock_id`, `sub`, `auth_kind`, `key_id` (empty for bearer), `roles`,
+`resources`, `methods`. Use Go JSON encoding with HTML escaping disabled
+and no trailing newline. Uppercase methods first, then sort and deduplicate
+each list, using `[]` for empty lists. Exclude label and purpose text.
+The decision response describes the resulting grant, so its digest can
+change if the reviewer narrows the request.
+
+POST `invites` creates a one-time invite by default. Set `uses` up to 10,
+`invite_ttl` up to one hour (default 15 minutes) and `worker_ttl` up to
+the child limit (default worker lifetime four hours, ceiling 24 hours).
+Set `sub` to bind an invite to a specific actor. Without it, the holder
+chooses the subject, which can affect subject-based authorization rules.
+POST `knock` with `invite` to receive the fixed grant immediately.
+A bound invite supplies an omitted `sub` and rejects a different one
+with 403. An unbound invite requires a valid `sub` (400 if missing).
+The invite token and the resulting access token are each returned once.
+
+Management requires an authenticated member or named user matched by
+the winning allow rule through a resource pattern starting with
+`/-pagelike/`. Granting `users` access to `/-pagelike/agent/*` gives
+all authenticated users management access on matching methods. A
+site-wide `/*` rule grants no such access.
+Delegated credentials cannot act as operators. A delegator can issue
+invites within its grant, depth, child and hourly limits, and can approve
+within its grant if an explicit rule covers the approval. A delegator
+with no roles can grant no roles, even at the root. The inbox is
+operator-only. GET `credentials` returns the operator's site, a delegator's
+tree or an ordinary credential's own record. Use `?self=1` for only the
+caller's credential. DELETE `credentials/ID` revokes a visible credential
+and defaults to cascading for delegators unless `?cascade=false` is given.
+
+The server keeps credentials, knocks, invites and issuance timestamps
+in private site tables outside the document index and portable
+exports. Imports reset admission to `closed`. Only the token hashes and
+short credential or invite prefixes persist. The bearer grant intersects
+document authorization on every request.

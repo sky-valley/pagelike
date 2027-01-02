@@ -193,6 +193,12 @@ func (t *LocalTarget) Setup(ctx context.Context, c *Case) (*Env, error) {
 	}
 	// The body cap is applied after the case's files are uploaded: setup
 	// is not part of what the case tests, and a small cap would refuse it.
+	if mode, ok := c.Site.Settings["knock_mode"].(string); ok {
+		settings.AgentAuth = &site.AgentAuthSettings{KnockMode: mode, AllowBearerKnock: true}
+		if allow, ok := c.Site.Settings["allow_bearer_knock"].(bool); ok {
+			settings.AgentAuth.AllowBearerKnock = allow
+		}
+	}
 	bodyCap, hasCap := c.Site.Settings["max_request_body_bytes"].(int)
 	if v, ok := c.Site.Settings["sse_buffer_events"].(int); ok {
 		settings.SSEBufferEvents = v

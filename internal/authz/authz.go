@@ -145,6 +145,31 @@ func (p *Policy) Decide(req Request, target *html.Node) Decision {
 	return p.decide(&req, p.subjectOf(req.Principal), target)
 }
 
+// DecideExplicit requires the winning actor to match as a member or
+// named user. A wildcard, default GET or failed group lookup cannot grant it.
+func (p *Policy) DecideExplicit(req Request, target *html.Node) bool {
+	return p.explicitRule(req, target) != nil
+}
+
+// DecideScoped additionally requires a matching resource pattern on the
+// winning rule to start with prefix. A site-wide glob cannot grant control.
+func (p *Policy) DecideScoped(req Request, prefix string) bool {
+	r := p.explicitRule(req, nil)
+	return r != nil && resourceMatchesPrefix(r, &req, prefix)
+}
+
+func (p *Policy) explicitRule(req Request, target *html.Node) *Rule {
+	s := p.subjectOf(req.Principal)
+	if !s.authed || s.fault != nil {
+		return nil
+	}
+	d := p.decide(&req, s, target)
+	if d.Allowed && d.Matched && d.Rule != nil && actorTier(d.Rule.Actors, &req, s) >= tierMember {
+		return d.Rule
+	}
+	return nil
+}
+
 // DecideAll answers an all-matches read (multipart/mixed, JSON-LD): every
 // element is decided on its own and all must be allowed (R-PERM-41). The
 // first refusal is returned. With no targets it is the resource-level
@@ -309,11 +334,18 @@ func methodMatches(ms []string, m string) bool {
 //     document "/d/index.html"; pagelike still lets such a Deny refuse it
 //     (fail closed; decisions.md authz.resource.directory-form-rule).
 func (p *Policy) resourceMatches(r *Rule, req *Request) bool {
+	return resourceMatchesPrefix(r, req, "")
+}
+
+func resourceMatchesPrefix(r *Rule, req *Request, prefix string) bool {
 	dir := ""
 	if strings.HasSuffix(req.Path, "/index.html") && r.Effect == Deny {
 		dir = strings.TrimSuffix(req.Path, "index.html")
 	}
 	for i, pat := range r.Resources {
+		if !strings.HasPrefix(pat, prefix) {
+			continue
+		}
 		var g *Glob
 		if i < len(r.globs) && r.globs[i] != nil {
 			g = r.globs[i]

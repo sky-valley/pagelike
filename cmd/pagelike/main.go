@@ -37,7 +37,7 @@ Usage:
   pagelike site    create NAME [--default-get allow|deny] | list | delete NAME
   pagelike site    set NAME [--frame-ancestors self,https://a.example | none | any] [--image-metadata strip|keep]
   pagelike key     create [--site NAME|*] [--label TEXT] [--ttl 720h] | list | revoke ID
-` + identityUsage + tokenUsage + `  pagelike export  --site NAME --out DIR
+` + identityUsage + tokenUsage + agentUsage + `  pagelike export  --site NAME --out DIR
   pagelike import  --site NAME --in DIR [--create] [--raw]
   pagelike fork    --from SRC --to DST [--note TEXT]
   pagelike backup  --out DIR
@@ -77,6 +77,8 @@ func main() {
 		err = cmdKey(os.Args[2:])
 	case "user":
 		err = cmdUser(os.Args[2:])
+	case "agent", "knock":
+		err = cmdAgent(os.Args[1:], os.Stdout, os.Stderr)
 	case "token":
 		err = cmdToken(os.Args[2:], os.Stdout, os.Stderr)
 	case "identity":
@@ -331,7 +333,7 @@ func reorder(args []string) []string {
 
 func isBoolFlag(a string) bool {
 	switch strings.TrimLeft(a, "-") {
-	case "verified", "password-stdin", "create", "raw", "trust-proxy", "dev-insecure-auth", "authored-from-live", "clear", "client-secret-stdin", "import", "cascade":
+	case "verified", "password-stdin", "create", "raw", "trust-proxy", "dev-insecure-auth", "authored-from-live", "clear", "client-secret-stdin", "import", "cascade", "allow-bearer-knock":
 		return true
 	}
 	return false

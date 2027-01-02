@@ -30,6 +30,55 @@ func TestScopeAllows(t *testing.T) {
 	}
 }
 
+func TestDecideExplicit(t *testing.T) {
+	req := Request{Principal: &identity.Principal{Authenticated: true, Sub: "owner", Roles: []string{"admins"}}, Path: "/control", Method: "GET"}
+	if policyOf(t, true).DecideExplicit(req, nil) {
+		t.Fatal("default GET granted management")
+	}
+	for actor, want := range map[string]bool{"*": false, "other": false, "owner": true, "users": true, "role:admins": true} {
+		pol := policyOf(t, true, rule(actor, "/control", "GET", "", "allow"))
+		if pol.DecideExplicit(req, nil) != want {
+			t.Errorf("actor %s", actor)
+		}
+	}
+	pol := policyOf(t, true, rule("owner", "/*", "GET", "", "allow"), rule("owner", "/control", "GET", "", "deny"))
+	if pol.DecideExplicit(req, nil) {
+		t.Fatal("explicit deny ignored")
+	}
+}
+
+func TestDecideScoped(t *testing.T) {
+	const prefix = "/-pagelike/"
+	const agent = prefix + "agent/*"
+	req := Request{Principal: &identity.Principal{Authenticated: true, Sub: "operator"}}
+	for _, endpoint := range []string{"knocks", "invites", "credentials"} {
+		req.Path, req.Method = prefix+"agent/"+endpoint, "GET"
+		if endpoint == "invites" {
+			req.Method = "POST"
+		}
+		for _, tc := range []struct {
+			actor, resource string
+			want            bool
+		}{
+			{"users", "/*", false}, {"authenticated", "/**", false}, {"operator", "*", false},
+			{"*", agent, false}, {"operator", agent, true}, {"users", agent, true}, {"authenticated", agent, true},
+		} {
+			p := policyOf(t, true, rule(tc.actor, tc.resource, "*", "", "allow"))
+			if got := p.DecideScoped(req, prefix); got != tc.want {
+				t.Errorf("%s actor %s resource %s: got %t", req.Path, tc.actor, tc.resource, got)
+			}
+		}
+	}
+	p := policyOf(t, false, rule("users", agent, "*", "", "allow"), rule("operator", "/*", "*", "", "allow"))
+	if p.DecideScoped(req, prefix) {
+		t.Fatal("losing scoped rule granted access")
+	}
+	p.Rules[1].Resources = append(p.Rules[1].Resources, prefix+"other/*")
+	if p.DecideScoped(req, prefix) {
+		t.Fatal("nonmatching scoped resource granted access")
+	}
+}
+
 func TestScopeIntersectsPolicy(t *testing.T) {
 	pol := policyOf(t, true, rule("*", "/a", "*", "", "allow"), rule("*", "/a", "POST", "", "deny"), rule("*", "/b", "*", "p", "allow"))
 	pr := &identity.Principal{Authenticated: true, Sub: "worker", Scope: &identity.ScopeCeiling{Resources: []string{"/a"}, Methods: []string{"GET", "POST", "OPTIONS"}}}
@@ -51,5 +100,23 @@ func TestScopeIntersectsPolicy(t *testing.T) {
 	pr.Scope.Methods = []string{"PUT"}
 	if pol.Decide(req, nil).Allowed {
 		t.Fatal("stream escaped method scope")
+	}
+}
+
+func TestGlobCovers(t *testing.T) {
+	for _, tc := range []struct {
+		parent, child string
+		want          bool
+	}{
+		{"/work/*", "/work/a.html", true}, {"/work/*", "/work/**", true}, {"/work/*", "/work-extra/*", false},
+		{"/*", "/work/*", true}, {"/work/*", "/system/*", false}, {"/work/*", "/work/[", false},
+		{"*", "/a/*", true}, {"/a/*", "/a/b/*", true}, {"/a/*", "/a/*", true},
+		{"/a/*", "/ab/*", false}, {"/a/*", "/a", false}, {"/a/*", "/a/{x,y}/*", true},
+		{"/a/*", "/{a,b}/*", false}, {"/a/?", "/a/*", false}, {"/a/[ab]", "/a/b", true},
+		{"/a/\\*", "/a/*", false}, {"/a/*", "/a\\/*", true}, {"/[", "/[", false}, {"*", "", false}, {"", "", false},
+	} {
+		if GlobCovers(tc.parent, tc.child) != tc.want {
+			t.Errorf("GlobCovers(%q,%q) want %t", tc.parent, tc.child, tc.want)
+		}
 	}
 }

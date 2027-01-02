@@ -86,11 +86,42 @@ type Settings struct {
 	Outbound *OutboundSettings `json:"outbound,omitempty"`
 }
 
-// AgentAuthSettings configures public agent admission.
+// AgentAuthSettings configures public agent admission. Lifetimes are Go durations.
 type AgentAuthSettings struct {
 	KnockMode        string `json:"knock_mode"`
 	MaxPending       int    `json:"max_pending"`
+	KnockTTL         string `json:"knock_ttl,omitempty"`
+	DefaultWorkerTTL string `json:"default_worker_ttl,omitempty"`
+	MaxChildTTL      string `json:"max_child_ttl,omitempty"`
 	AllowBearerKnock bool   `json:"allow_bearer_knock"`
+}
+
+// Admission validates the same lifetime policy for the CLI and public plane.
+func (s AgentAuthSettings) Admission() (identity.Admission, error) {
+	a := identity.Admission{Mode: s.KnockMode, MaxPending: s.MaxPending, KnockTTL: 15 * time.Minute, WorkerTTL: 4 * time.Hour, MaxChildTTL: 24 * time.Hour}
+	if !s.AllowBearerKnock {
+		a.Mode = "closed"
+	}
+	if s.MaxPending < 1 || (s.KnockMode != "closed" && s.KnockMode != "invite-only" && s.KnockMode != "open") {
+		return a, errors.New("invalid knock mode or pending limit")
+	}
+	for dest, raw := range map[*time.Duration]string{&a.KnockTTL: s.KnockTTL, &a.WorkerTTL: s.DefaultWorkerTTL, &a.MaxChildTTL: s.MaxChildTTL} {
+		if raw == "" {
+			continue
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < time.Millisecond {
+			return a, errors.New("invalid agent lifetime")
+		}
+		*dest = d
+	}
+	if s.DefaultWorkerTTL == "" {
+		a.WorkerTTL = min(a.WorkerTTL, a.MaxChildTTL)
+	}
+	if a.MaxChildTTL > 24*time.Hour || a.WorkerTTL > a.MaxChildTTL {
+		return a, errors.New("worker TTL must fit the child limit (at most 24h)")
+	}
+	return a, nil
 }
 
 // OutboundSettings relaxes the outbound destination policy for one site.
@@ -159,10 +190,11 @@ func (s *Settings) Defaults() {
 
 // Site is an open site.
 type Site struct {
-	Name   string
-	Store  *store.Site
-	Broker *sse.Broker
-	Users  *identity.Users
+	Name                        string
+	Store                       *store.Site
+	Broker                      *sse.Broker
+	Users                       *identity.Users
+	KnockThrottle, CodeThrottle *identity.Throttle
 
 	// WriteMu serializes every mutation of the site.
 	WriteMu sync.Mutex
@@ -346,6 +378,8 @@ func (r *Registry) Open(ctx context.Context, name string, create bool) (*Site, e
 		return nil, err
 	}
 	s := &Site{Name: name, Store: st, Broker: sse.NewBroker(), Users: &identity.Users{DB: st.DB()}}
+	s.KnockThrottle = identity.NewThrottle(10, 10*time.Minute)
+	s.CodeThrottle = identity.NewThrottle(10, 10*time.Minute)
 	s.index = newIndex(s)
 	if err := s.loadSettings(); err != nil {
 		st.Close()
