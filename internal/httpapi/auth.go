@@ -483,7 +483,10 @@ func (p *Public) pagelikeAPI(w http.ResponseWriter, r *http.Request, rc *reqCtx)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		json.NewEncoder(w).Encode(out)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			json.NewEncoder(w).Encode(out)
+		}
 	case "login":
 		if !rc.site.Users.HasPasswordAccounts(r.Context()) {
 			p.fail(w, r, rc, errdoc.New(http.StatusNotFound, "NoLocalAccounts", "this site has no password accounts"))

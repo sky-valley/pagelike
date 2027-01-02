@@ -121,6 +121,10 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 		p.protectedResource(w, r, rc)
 		return
 	}
+	if clean == "/-pagelike/whoami" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		p.pagelikeAPI(w, r, rc)
+		return
+	}
 	if pr := rc.principal; pr != nil && pr.Scope != nil {
 		// Bound the incoming method too: OPTIONS enumerates other methods,
 		// QUERY can become GET, and triggers may answer before core dispatch.

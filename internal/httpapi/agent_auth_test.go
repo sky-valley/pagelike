@@ -209,6 +209,26 @@ func TestAgentCacheAndScope(t *testing.T) {
 	r = p.do("GET", "t.localhost", "/doc.html", "", map[string]string{"Authorization": move, "Accept": "text/event-stream"})
 	privateResponse(t, r, 403)
 	r.Body.Close()
+
+	// Scoped credentials can always inspect their own identity on /-pagelike/whoami.
+	scoped, _ := p.agent(identity.CredentialOptions{Sub: "reader", Roles: []string{"workers"}, Methods: []string{"PUT"}, Resources: []string{"/work/*"}})
+	r = p.do("GET", "t.localhost", "/-pagelike/whoami", "", map[string]string{"Authorization": scoped})
+	privateResponse(t, r, 200)
+	var who map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&who); err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if who["authenticated"] != true || who["sub"] != "reader" {
+		t.Fatalf("whoami: %#v", who)
+	}
+	roles, _ := who["roles"].([]any)
+	if len(roles) != 1 || roles[0] != "workers" {
+		t.Fatalf("whoami roles: %#v", who["roles"])
+	}
+	r = p.do("HEAD", "t.localhost", "/-pagelike/whoami", "", map[string]string{"Authorization": scoped})
+	privateResponse(t, r, 200)
+	r.Body.Close()
 }
 
 func TestAgentStream(t *testing.T) {

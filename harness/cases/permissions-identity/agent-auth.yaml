@@ -83,6 +83,14 @@ cases:
         as: worker
         request: {method: GET, path: "${P}/open.html"}
         expect: {status: 403}
+      - name: scoped bearer can inspect own identity via whoami
+        as: worker
+        request: {method: GET, path: "/-pagelike/whoami"}
+        expect:
+          status: 200
+          headers: {Cache-Control: "private, no-store"}
+          headers_absent: [Set-Cookie]
+          body_contains: ['"authenticated":true', '"sub":"reader"', '"roles":["readers"]']
       - name: invalid agent overrides signed-in cookie on open resource
         as: visitor1
         request: {method: GET, path: "${P}/open.html", headers: {Authorization: "Bearer agt_invalid"}}
