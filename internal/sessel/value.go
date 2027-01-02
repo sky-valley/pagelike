@@ -142,7 +142,6 @@ type Element struct {
 	Doc     *Document
 	Class   Class
 	Mutable bool
-	docNode *html.Node // virtual DocumentNode for constructed Document.parse roots
 }
 
 // NewElement wraps a detached node as a constructed (mutable) element.
@@ -155,22 +154,9 @@ func (e *Element) derive(n *html.Node) *Element {
 	return &Element{Node: n, Doc: e.Doc, Mutable: e.Mutable}
 }
 
-// docRoot returns the document node owning e when e represents a Document
-// (either a stored document's root element or a Document.parse result), or
-// nil for a plain element.
-func (e *Element) docRoot() *html.Node {
-	if e.Doc != nil && e.Doc.Root != nil && documentElement(e.Doc.Root) == e.Node {
-		return e.Doc.Root
-	}
-	if e.docNode != nil && e.Node != nil && e.Node.Parent == e.docNode {
-		return e.docNode
-	}
-	return nil
-}
-
-// isDocRoot reports whether e is the root element of a document (stored or parsed).
+// isDocRoot reports whether e is the root element of its source document.
 func (e *Element) isDocRoot() bool {
-	return e.docRoot() != nil
+	return e.Doc != nil && e.Doc.Root != nil && documentElement(e.Doc.Root) == e.Node
 }
 
 // Blob is a non-HTML resource returned by Pagelove.GET (R-SESSEL-246).

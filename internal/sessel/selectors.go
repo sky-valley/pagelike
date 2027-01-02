@@ -420,8 +420,8 @@ type selRoot struct {
 }
 
 func (rs *rootSet) addElement(el *Element) {
-	if dr := el.docRoot(); dr != nil {
-		rs.roots = append(rs.roots, selRoot{node: dr, doc: el.Doc, mutable: el.Mutable})
+	if el.isDocRoot() {
+		rs.roots = append(rs.roots, selRoot{node: el.Doc.Root, doc: el.Doc, mutable: el.Mutable})
 		return
 	}
 	rs.roots = append(rs.roots, selRoot{node: el.Node, doc: el.Doc, elem: true, mutable: el.Mutable})
@@ -634,24 +634,15 @@ func (ev *evaluator) subSelect(v Value, tpl *selTemplate, sc *scope) (Value, err
 	}
 	// Results are stored (immutable) elements even under a constructed
 	// element (live 2026-09-29): mutate a constructed tree through
-	// children() instead. When the receiver is a Document (stored or from
-	// Document.parse), search from its document node so the root element
-	// itself is reachable, matching document.querySelectorAll.
+	// children() instead.
 	rs := &rootSet{}
-	add := func(el *Element) {
-		if dr := el.docRoot(); dr != nil {
-			rs.roots = append(rs.roots, selRoot{node: dr, doc: el.Doc})
-			return
-		}
-		rs.roots = append(rs.roots, selRoot{node: el.Node, doc: el.Doc, elem: true})
-	}
 	switch x := v.(type) {
 	case *Element:
-		add(x)
+		rs.roots = append(rs.roots, selRoot{node: x.Node, doc: x.Doc, elem: true})
 	case List:
 		for _, it := range x {
 			if el, ok := it.(*Element); ok {
-				add(el)
+				rs.roots = append(rs.roots, selRoot{node: el.Node, doc: el.Doc, elem: true})
 			}
 		}
 	default:
