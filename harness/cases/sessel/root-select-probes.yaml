@@ -590,3 +590,71 @@ cases:
         as: anonymous
         request: {method: GET, path: "${P}/b12/doc.html"}
         expect: {status: 422, body_matches: 'ANS b12 1,1,1(<|\s*$)'}
+  - id: sessel.subselect.wrapped-body-cost
+    title: "A Trigger that wraps a posted body and searches it answers, and costs, what it did before the top of a built tree could match"
+    feature: sub-select
+    live: false
+    evidence: inferred
+    source: "pagelike v0.7.0 (2d8875e), which answers these two requests with the same status, message and X-Budget-Consumed-Ops"
+    notes: >-
+      R-SESSEL-211, R-SESSEL-357. The shape a participation rule has: the posted body parsed inside a div, its
+      children counted and the div searched. The wrapper never matches `li`, so the answers are unchanged; and the
+      test of a built tree's own top is not charged, so neither is the count of operations, which a client can read
+      and a budget is held against.
+    site:
+      settings: {default_get: allow}
+      rules:
+        - {actor: "*", resource: "${P}/*", method: [GET, HEAD, PUT, POST], action: Allow}
+      files:
+        - path: "${P}/lines.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body><ul id="lines"><li>first</li></ul></body></html>
+        - path: "${P}/triggers.html"
+          body: |
+            <!DOCTYPE html>
+            <html><body>
+            <div hidden itemscope itemtype="https://pagelove.org/Trigger">
+              <meta itemprop="resource" content="${P}/lines.html">
+              <meta itemprop="method" content="POST">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema Context url("https://pagelove.org/Context");
+                  @schema HTTPResponse url("https://pagelove.org/HTTPResponse");
+                  let body = Document.parse("<div>" + Context.request.body + "</div>");
+                  if (body.children().count() != 1 || body.${li}.count() != 1) {
+                    throw new HTTPResponse { status: 422, message: "Add one line." }
+                  }
+                  let line = body.children().first();
+                  if (line.${img}.count() > 0 || line.${li *}.count() > 1) {
+                    throw new HTTPResponse { status: 422, message: "Plain lines only." }
+                  }
+                </script>
+              </div>
+            </div>
+            </body></html>
+    steps:
+      - name: two lines in one body are refused by the count
+        as: anonymous
+        request:
+          method: POST
+          path: "${P}/lines.html"
+          headers: {Content-Type: text/html, Range: "selector=#lines"}
+          body: "<li>a</li><li>b</li>"
+        expect: {status: 422, body_contains: "Add one line.", headers: {X-Budget-Consumed-Ops: "21"}}
+      - name: a line holding a picture is refused by the search below it
+        as: anonymous
+        request:
+          method: POST
+          path: "${P}/lines.html"
+          headers: {Content-Type: text/html, Range: "selector=#lines"}
+          body: "<li>a <img src=x></li>"
+        expect: {status: 422, body_contains: "Plain lines only.", headers: {X-Budget-Consumed-Ops: "40"}}
+      - name: one plain line is taken
+        as: anonymous
+        request:
+          method: POST
+          path: "${P}/lines.html"
+          headers: {Content-Type: text/html, Range: "selector=#lines"}
+          body: "<li>second <b>line</b></li>"
+        expect: {status: 206}

@@ -604,6 +604,10 @@ func (ev *evaluator) matchRoots(sel *selector.Selector, rs *rootSet) (List, erro
 			asDocumentRoot(r.node, func() {
 				matches = collectMatches(r.node, g, matches, &visited)
 			})
+			// The top's own test is not charged. A program then costs the
+			// operations it cost when its top could not match, so a rule
+			// written before comes no nearer its budget.
+			visited--
 		case r.elem:
 			g = selector.BindScope(g, r.node)
 			for c := r.node.FirstChild; c != nil; c = c.NextSibling {

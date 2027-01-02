@@ -326,6 +326,35 @@ func TestSubSelectReachesTheRootOfABuiltTree(t *testing.T) {
 	}
 }
 
+// Reaching the top of a built tree is not charged to the program: each of
+// these costs the operations it cost in v0.7.0, when the top was never
+// tried. A rule written before the change comes no nearer its budget, and
+// the X-Budget-Consumed-Ops of every answer it gives is the one it gave.
+func TestSubSelectOnABuiltRootCostsWhatItDid(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want string
+		ops  int64
+	}{
+		{`let body = Document.parse("<div>" + "<li data-by='me'>hello <b>there</b></li>" + "</div>"); [body.children().count(), body.${li}.count(), body.${li *}.count(), body.${img}.count()]`, `[1,1,1,0]`, 27},
+		{`let d = Element.fromString("<div class='card'><p>Hello</p></div>"); [d.${p}.count(), d.${img}.first()]`, `[1,null]`, 13},
+		{`let d = new section { new p { "a" }, new p { "b" } }; [d.${p}.count(), d.clone().${p}.count(), [d].${p}.count(), (${p} from d).count()]`, `[2,2,2,2]`, 29},
+	} {
+		budget := sessel.NewBudget()
+		v, err := sessel.Eval(context.Background(), tc.src, &sessel.Env{Budget: budget})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := sessel.EncodeJSON(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != tc.want || budget.Ops != tc.ops {
+			t.Errorf("%s\n got  %s in %d operations\n want %s in %d", tc.src, b, budget.Ops, tc.want, tc.ops)
+		}
+	}
+}
+
 // Where real PageLove answers a question about a built tree with an error
 // (2027-01-02, LO-17), pagelike keeps the answer it gave before and stays
 // by the same rule: only the top of a built tree matches itself.
