@@ -120,6 +120,42 @@ func TestAgentBoundaries(t *testing.T) {
 	if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, "[member|]") || strings.Contains(body, p.key) {
 		t.Error("an authoring key must stay hidden and leave the visitor signed in")
 	}
+	doAuths := func(auths ...string) *http.Response {
+		req, err := http.NewRequest("GET", p.srv.URL+"/session.html", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "t.localhost"
+		req.Header.Set("Cookie", identity.CookieSecure+"="+sid)
+		for _, a := range auths {
+			req.Header.Add("Authorization", a)
+		}
+		resp, err := p.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	for _, tc := range []struct {
+		name  string
+		auths []string
+		want  string
+	}{
+		{"pk before app", []string{"Bearer " + p.key, "Bearer the-apps-own-token"}, "[member|Bearer the-apps-own-token]"},
+		{"app before pk", []string{"Bearer the-apps-own-token", "Bearer " + p.key}, "[member|Bearer the-apps-own-token]"},
+		{"only pk values", []string{"Bearer " + p.key, "Bearer pk_other"}, "[member|]"},
+	} {
+		r = doAuths(tc.auths...)
+		if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, tc.want) || strings.Contains(body, p.key) || strings.Contains(body, "pk_other") {
+			t.Errorf("%s: status %d body %q want %q", tc.name, r.StatusCode, body, tc.want)
+		}
+	}
+	validAgent, _ := p.agent(identity.CredentialOptions{Sub: "worker"})
+	r = doAuths("Bearer "+p.key, validAgent)
+	privateResponse(t, r, 401)
+	if body := readAll(r); strings.Contains(body, p.key) || strings.Contains(body, "agt_") {
+		t.Error("ambiguous pk_ + agt_ leaked a header value")
+	}
 }
 
 func TestAgentWhoamiDetails(t *testing.T) {

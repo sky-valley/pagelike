@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Console API keys (`pk_…`) are now hidden from site code (templates,
+  composition and triggers) on the public plane, which v0.8.0 did not do.
+  Other `Authorization` header values and browser sessions are preserved.
+
 ## v0.8.0 — 2027-01-02
 
 Added:

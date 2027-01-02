@@ -1178,11 +1178,13 @@ finalize(result, method, isSSE):
   can read `/-pagelike/whoami` with GET or HEAD. JSON includes `cred_id`
   and any `label` (display only), `sponsor` and `delegated_by`.
 - **Behavior:** Console API keys (`pk_…`, `Authorization: Bearer`) authenticate
-  the console and WebDAV only. On the public plane the server strips these
-  keys before templates or triggers (ADR-0006) and preserves the session.
-  Other application headers (Basic or a custom bearer) remain visible to
-  triggers (`Context.request.headers["authorization"]`). They neither create
-  nor suppress identity (`authz.agent.other-authorization`).
+  the console and WebDAV only. On the public plane the server now hides `pk_`
+  values from site code (templates, composition and triggers; ADR-0006),
+  which v0.8.0 did not do, while preserving any other `Authorization` header
+  values and the visitor's session. Other application headers (Basic or a
+  custom bearer) remain visible to triggers
+  (`Context.request.headers["authorization"]`). They neither create nor
+  suppress identity (`authz.agent.other-authorization`).
 - **Evidence:** client-source (skill), demo-source (Basic-auth shop gate).
   **Confidence:** medium.
 - **Source:** SKILL:329; SKILL-R:538-540; SHOP admin-auth.html:5-35.
