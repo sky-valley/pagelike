@@ -1,29 +1,65 @@
 # Changelog
 
-## Unreleased
+## v0.9.0 — 2027-01-02
 
-- Agents can sign public requests and pair with an Ed25519 public key.
-  Use `pagelike agent keygen` and `pagelike agent sign` locally.
-- Knock approval now requires the reviewed `approval_digest` (CLI `--digest`).
-  Bound invites supply an omitted subject. Agent JSON errors include guidance.
-- Only standalone sites accepting knocks or holding credentials advertise
-  agent sign-in. Other sites retain ordinary 401 responses and control of
-  `/.well-known/oauth-protected-resource`. Agent tables are created on demand.
-- Only `agt_`, `kct_` and `inv_` bearers and signatures tagged
-  `pagelike-agent-auth` select agent handling. Application headers and Web
-  Bot Auth preserve browser sessions.
-- Console API keys (`pk_…`) are now hidden from site code (templates,
-  composition and triggers) on the public plane, which v0.8.0 did not do.
-  Other `Authorization` header values and browser sessions are preserved.
-- Existing account names and active agent credential subjects require
-  explicit operator approval (409 as asked). Operator open invites refuse
-  existing accounts with 403 and active agent credentials with 409.
-  Reviewers see `sub_is_account`, `sub_is_agent` and `unrestricted`.
-- Delegated credentials receive a server-assigned `ag_<id>` subject at
-  claim. Omit `sub` for delegated invites and approvals. Use `label` for
-  display and roles for access. Because `ag_` is reserved (case-insensitively),
-  an existing local account or identity link named `ag_...` can no longer
-  be updated.
+Added:
+
+- Agents can sign in to a self-hosted site on its public plane, as
+  themselves and not as a person's browser. This is a pagelike extension,
+  not PageLove's, and it is off until a site uses it
+  ([agent admission](docs/spec/permissions-identity.md#agent-admission)).
+  - `pagelike token create --site NAME --sub SUB` gives an agent a bearer
+    credential (`agt_…`) that can be held to roles, resource globs, methods
+    and a lifetime, and `token list` and `token revoke` manage them. Only a
+    hash of the token is stored.
+  - An agent without a credential can ask for one (a knock). With
+    `pagelike agent config --site NAME --knock-mode open`, or `invite-only`,
+    it posts to `/-pagelike/agent/knock` and gets a pairing code; an operator
+    reviews the request (`pagelike knock list`, or the site's own
+    `/-pagelike/agent/knocks` for whoever the rules allow there) and approves
+    or denies it. Approval needs the pairing code and the reviewed request's
+    `approval_digest` (`--digest`).
+  - A credential that may delegate issues invites within its own roles,
+    resources, methods, depth and hourly limits. Revoking it revokes what it
+    issued.
+  - An agent can hold an Ed25519 key in place of a bearer token and sign
+    each request (RFC 9421, tag `pagelike-agent-auth`). `pagelike agent
+    keygen` makes the key and `pagelike agent sign` prints the headers for a
+    request. Only the public key is stored.
+  - A site that has agent sign-in says so where agents look: its 401 carries
+    a Bearer and a Signature challenge, and
+    `/.well-known/oauth-protected-resource` describes it (RFC 9728).
+  - `/-pagelike/whoami` answers a credential with its `cred_id`, `label`,
+    `sponsor` and `delegated_by` beside the subject and roles.
+
+Changed:
+
+- Nothing changes for a site that does not use agent sign-in, or for any
+  site of `pagelike host`. A site has agent sign-in once its knock mode is
+  not `closed` or it holds an agent credential. Until then its 401 is the
+  one it always sent, `/.well-known/oauth-protected-resource` is an ordinary
+  path of the site, and its database has no agent tables.
+- Only pagelike's own credentials are taken for an agent's: `agt_`, `kct_`
+  and `inv_` bearers and signatures tagged `pagelike-agent-auth`. A request
+  that shows one is that agent's alone: no cookie beside it is used, and its
+  answer is `private, no-store` and sets none. An application's own
+  `Authorization` header and other signatures (Web Bot Auth) are answered as
+  before, and a person signed in by cookie stays signed in.
+- An authoring key (`pk_…`) sent to the public plane is no longer shown to
+  the site's own code (templates, composition and Triggers), which v0.8.0
+  did. Other `Authorization` values on the same request are kept.
+- A requester does not get a name that is already somebody's by asking for
+  it. Approving a knock as asked for the name of a local account or of an
+  active agent credential is refused (409) unless the operator names the
+  `sub` themselves (`--sub`), and an open invite refuses such a name. The
+  reviewer's view says `sub_is_account`, `sub_is_agent` and `unrestricted`
+  (a request with no roles, resources or methods asks for everything the
+  site's rules give its name).
+- A credential issued by another credential gets a subject the server
+  assigns, `ag_<id>`, so a delegating agent cannot name a child after a
+  subject the rules reserve. Use `label` for a display name and roles for
+  access. `ag_` is reserved, in any letter case: an existing local account
+  or identity link named `ag_…` can no longer be updated.
 
 ## v0.8.0 — 2027-01-02
 
