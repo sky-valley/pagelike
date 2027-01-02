@@ -66,7 +66,7 @@ var notExported = []string{
 	"pending outbound HTTP deliveries",
 	"authoring API keys",
 	"participation records (they reference identities of the source site)",
-	"agent credentials",
+	"agent credentials, knocks, invites and nonces",
 }
 
 // Export writes the site to dir. state "live" exports current documents
@@ -262,6 +262,7 @@ func Import(ctx context.Context, s *Site, dir string, opt ImportOptions) (*Manif
 		return nil, err
 	}
 	err = s.UpdateSettings(ctx, func(cur *Settings) {
+		cur.AgentAuth.KnockMode = "closed"
 		cur.DefaultGet = m.Settings.DefaultGet
 		if m.Settings.Cookies != "" {
 			cur.Cookies = m.Settings.Cookies
@@ -491,6 +492,11 @@ func ImportRaw(ctx context.Context, s *Site, dir string) (*Manifest, error) {
 	})
 	s.WriteMu.Unlock()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.UpdateSettings(ctx, func(cur *Settings) {
+		cur.AgentAuth.KnockMode = "closed"
+	}); err != nil {
 		return nil, err
 	}
 	if _, err := s.Index(ctx); err != nil {

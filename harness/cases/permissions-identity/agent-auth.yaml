@@ -4,7 +4,7 @@ cases:
     area: permissions-identity
     feature: public agent discovery
     evidence: inferred
-    source: "R-PERM-55 (live 2026-09-28: a 401 carries no challenge) kept for every site that neither lets agents knock nor holds an agent credential; docs/spec/permissions-identity.md R-PERM-71 (2027-01-02)"
+    source: "R-PERM-55 (live 2026-09-28: a 401 carries no challenge) kept for every site that neither lets agents knock nor holds an agent credential; docs/spec/permissions-identity.md agent admission (2027-01-02)"
     confidence: high
     requires: []
     root: true
@@ -36,6 +36,10 @@ cases:
           status: 401
           headers: {Cache-Control: "private, no-store"}
           headers_absent: [WWW-Authenticate, Link, Set-Cookie]
+      - name: the door is closed
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json}, body: '{"sub":"runner"}'}
+        expect: {status: 403, headers_absent: [WWW-Authenticate, Link]}
 
   - id: authz.agent.other-authorization
     title: An Authorization header that is not an agent's leaves a person signed in
@@ -112,6 +116,30 @@ cases:
         as: anonymous
         request: {method: HEAD, path: "/.well-known/oauth-protected-resource"}
         expect: {status: 200, headers: {Vary: Host}, headers_absent: [Set-Cookie]}
+
+  - id: authz.agent.disabled
+    title: Disabling bearer knocks closes discovery even in open mode
+    area: permissions-identity
+    feature: public agent discovery
+    evidence: inferred
+    source: "R-PERM-55, Phase 2 security review, discovery follows AgentAuthSettings.Admission in internal/site/site.go"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      worker: {bearer: {}}
+    site:
+      settings: {default_get: deny, knock_mode: open, allow_bearer_knock: false}
+    steps:
+      - as: anonymous
+        request: {method: GET, path: "${P}/private.html"}
+        expect:
+          status: 401
+          headers: {Link: '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"'}
+          body_not_contains: [agent-knock]
+      - as: anonymous
+        request: {method: GET, path: "/.well-known/oauth-protected-resource"}
+        expect: {status: 200, body_contains: ['"knock_mode":"closed"'], body_not_contains: [knock_endpoint]}
 
   - id: authz.agent.bearer
     title: L1 bearer authority intersects rules and cannot cross planes
@@ -251,3 +279,432 @@ cases:
       - as: worker
         request: {method: GET, path: "${P}/work/%2e%2e/secret.html", raw_path: true}
         expect: {status: 400}
+
+  - id: authz.agent.knock
+    title: Open admission issues a pairing code and a private continuation
+    area: permissions-identity
+    feature: agent knock
+    evidence: documented
+    source: "docs/spec/permissions-identity.md R-PERM-APPROVAL (2027-01-02), RFC 8628 section 3.2 and RFC 9635 continuation"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      operator: {sub: operator}
+    site:
+      settings: {default_get: deny, knock_mode: open}
+      rules:
+        - {actor: operator, resource: "/-pagelike/agent/*", method: "*", action: allow}
+    steps:
+      - as: anonymous
+        request: {method: GET, path: "${P}/private.html"}
+        expect:
+          status: 401
+          body_contains: ['<link rel="agent-knock" href="/-pagelike/agent/knock">']
+      - as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json}, body: '{"requested_sub":"runner","purpose":"review"}'}
+        expect:
+          status: 202
+          headers: {Retry-After: "5", Cache-Control: "private, no-store", Vary: "Authorization, Accept"}
+          body_contains: ['itemtype="https://pagelove.org/AgentKnock"', user_code, kct_]
+        capture:
+          tag: header.ETag
+          poll: header.Location
+          knock: 'header.Location|regex:knock/([a-f0-9]+)'
+          continuation: 'body|regex:(kct_[A-Za-z0-9_-]+)'
+          pairing: 'body|regex:user_code">([A-Z2-9-]+)<'
+      - as: operator
+        request: {method: GET, path: "/-pagelike/agent/knocks"}
+        expect:
+          status: 200
+          body_contains: [runner, review, 'data-trust="untrusted"']
+          body_not_contains: [user_code, kct_, continuation_hash]
+        capture:
+          digest: 'body|regex:approval_digest">(sha256:[0-9a-f]{64})<'
+      - as: anonymous
+        request: {method: GET, path: "${poll}", headers: {Authorization: "Bearer ${continuation}", Accept: application/json}}
+        expect: {status: 202, body_contains: ['"approval_digest":"${digest}"']}
+      - as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}"}'
+        expect: {status: 409, body_contains: ['"error_description":"approval_digest missing'], body_not_contains: ["${digest}", "${pairing}"]}
+      - as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/x-www-form-urlencoded, If-Match: "${tag}"}
+          body: "user_code=${pairing}&approval_digest=${digest}&methods=GET"
+        expect: {status: 200, body_contains: [approved, approval_digest], body_not_contains: [kct_, agt_, user_code]}
+      - as: operator
+        request: {method: POST, path: "/-pagelike/agent/knocks/${knock}/deny", headers: {If-Match: "${tag}"}}
+        expect: {status: 412, headers_present: [ETag]}
+      - as: anonymous
+        request: {method: GET, path: "${poll}", headers: {Authorization: "Bearer ${continuation}"}}
+        expect: {status: 200, body_contains: [AgentCredential, agt_], body_not_contains: [secret_hash]}
+      - as: anonymous
+        request: {method: GET, path: "${poll}", headers: {Authorization: "Bearer ${continuation}"}}
+        expect: {status: 410, body_not_contains: [agt_]}
+      - as: operator
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json, Accept: application/json}, body: '{"methods":["GET"]}'}
+        expect: {status: 201, body_contains: ['"invite_token":"inv_'], body_not_contains: [secret_hash]}
+        capture: {unbound: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${unbound}"}'}
+        expect: {status: 400, body_contains: ['"error_description":"invalid or missing sub'], body_not_contains: [inv_]}
+      - as: operator
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json}, body: '{"sub":"runner"}'}
+        expect: {status: 201}
+        capture: {bound: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${bound}","sub":"other"}'}
+        expect: {status: 403, body_contains: ['"error_description":"request denied'], body_not_contains: [inv_]}
+      - as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${bound}"}'}
+        expect: {status: 201, body_contains: ['"sub":"runner"'], body_not_contains: [inv_]}
+
+  - id: authz.agent.account-name
+    title: A requester does not become an existing person by asking for their name
+    area: permissions-identity
+    feature: agent knock
+    evidence: inferred
+    source: "R-PERM-11, R-PERM-13 (a rule names a subject, and whoever carries the name has what it gives); docs/spec/permissions-identity.md R-PERM-SUBJECT (2027-01-02): a name the requester chose is an account's only when an operator says it"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      operator: {sub: operator}
+    site:
+      settings: {default_get: deny, knock_mode: open}
+      files:
+        - {path: "${P}/lead.html", body: "<html><body>Lead only</body></html>"}
+      rules:
+        - {actor: operator, resource: "/-pagelike/agent/*", method: "*", action: allow}
+        - {actor: lead, resource: "${P}/lead.html", method: GET, action: allow}
+    steps:
+      - name: the server reserves delegated names regardless of case
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"sub":"Ag_reserved"}'}
+        expect: {status: 400, body_contains: [InvalidGrant]}
+      - name: the requester is told nothing of the name
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json}, body: '{"sub":"operator"}'}
+        expect:
+          status: 202
+          body_not_contains: [sub_is_account, sub_is_agent, unrestricted]
+        capture:
+          tag: header.ETag
+          poll: header.Location
+          knock: 'header.Location|regex:knock/([a-f0-9]+)'
+          continuation: 'body|regex:(kct_[A-Za-z0-9_-]+)'
+          pairing: 'body|regex:user_code">([A-Z2-9-]+)<'
+      - name: the reviewer is told both
+        as: operator
+        request: {method: GET, path: "/-pagelike/agent/knocks", headers: {Accept: application/json}}
+        expect:
+          status: 200
+          body_contains: ['"sub":"operator"', '"sub_is_account":true', '"sub_is_agent":false', '"unrestricted":true']
+        capture:
+          digest: 'body|regex:"approval_digest":"(sha256:[0-9a-f]{64})"'
+      - name: approved as asked it is refused
+        as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}"}'
+        expect: {status: 409, body_contains: ['"error_description":"that sub is held by an existing account or active agent credential'], body_not_contains: ["${pairing}"]}
+      - name: the requester still waits and learns nothing
+        as: anonymous
+        request: {method: GET, path: "${poll}", headers: {Authorization: "Bearer ${continuation}", Accept: application/json}}
+        expect: {status: 202, body_not_contains: [sub_is_account, sub_is_agent, "existing account", "active agent"]}
+      - name: under another name it is approved
+        as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}","sub":"operator-agent","methods":["GET"]}'
+        expect: {status: 200, body_contains: ['"sub":"operator-agent"', '"sub_is_account":false', '"sub_is_agent":false', '"unrestricted":false']}
+      - name: an operator issues a credential named lead
+        as: operator
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json, Accept: application/json}, body: '{"sub":"lead","methods":["GET"]}'}
+        expect: {status: 201}
+        capture: {lead_invite: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - name: lead can read its document
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${lead_invite}"}'}
+        expect: {status: 201, body_contains: ['"sub":"lead"']}
+        capture: {lead_token: 'body|regex:(agt_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request: {method: GET, path: "${P}/lead.html", headers: {Authorization: "Bearer ${lead_token}"}}
+        expect: {status: 200, body_contains: [Lead only]}
+      - name: an invite that leaves the name open
+        as: operator
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json, Accept: application/json}, body: '{"methods":["GET"],"uses":3}'}
+        expect: {status: 201}
+        capture: {unbound: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - name: does not leave an account's name open
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${unbound}","sub":"operator"}'}
+        expect: {status: 403, body_contains: ['"error_description":"request denied'], body_not_contains: [agt_, account]}
+      - name: does not leave an active agent's name open
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${unbound}","sub":"lead"}'}
+        expect: {status: 409, body_contains: [Conflict, active agent credential], body_not_contains: [agt_]}
+      - name: and admits a new one
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${unbound}","sub":"helper"}'}
+        expect: {status: 201, body_contains: ['"sub":"helper"']}
+        capture: {helper_token: 'body|regex:(agt_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request: {method: GET, path: "${P}/lead.html", headers: {Authorization: "Bearer ${helper_token}"}}
+        expect: {status: 403}
+      - name: a knock for an active agent's name warns the reviewer without telling the requester
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"sub":"lead","methods":["GET"]}'}
+        expect: {status: 202, body_not_contains: [sub_is_agent, sub_is_account, "active agent"]}
+        capture:
+          lead_tag: header.ETag
+          lead_poll: header.Location
+          lead_knock: 'header.Location|regex:knock/([a-f0-9]+)'
+          lead_kct: 'body|regex:"continuation_token":"(kct_[A-Za-z0-9_-]+)"'
+          lead_code: 'body|regex:"user_code":"([A-Z2-9-]+)"'
+          lead_digest: 'body|regex:"approval_digest":"(sha256:[0-9a-f]{64})"'
+      - as: operator
+        request: {method: GET, path: "/-pagelike/agent/knocks", headers: {Accept: application/json}}
+        expect: {status: 200, body_contains: ['"sub":"lead"', '"sub_is_account":false', '"sub_is_agent":true']}
+      - name: approving an active agent's name as asked is refused
+        as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${lead_knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${lead_tag}"}
+          body: '{"user_code":"${lead_code}","approval_digest":"${lead_digest}"}'
+        expect: {status: 409, body_contains: [Conflict, active agent credential], body_not_contains: ["${lead_code}"]}
+      - as: anonymous
+        request: {method: GET, path: "${lead_poll}", headers: {Authorization: "Bearer ${lead_kct}", Accept: application/json}}
+        expect: {status: 202, body_not_contains: [sub_is_agent, "active agent"]}
+      - name: approving under another name succeeds without lead rights
+        as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${lead_knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${lead_tag}"}
+          body: '{"user_code":"${lead_code}","approval_digest":"${lead_digest}","sub":"lead-helper"}'
+        expect: {status: 200, body_contains: ['"sub":"lead-helper"', '"sub_is_agent":false']}
+      - as: anonymous
+        request: {method: GET, path: "${lead_poll}", headers: {Authorization: "Bearer ${lead_kct}", Accept: application/json}}
+        expect: {status: 200}
+        capture: {lead_helper_token: 'body|regex:(agt_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request: {method: GET, path: "${P}/lead.html", headers: {Authorization: "Bearer ${lead_helper_token}"}}
+        expect: {status: 403}
+
+  - id: authz.agent.admission
+    title: Public documents and wildcard rules do not grant management authority
+    area: permissions-identity
+    feature: delegated invites
+    evidence: inferred
+    source: "Phase 2 explicit management rules and invite-only admission, extending R-PERM-38 and R-PERM-APPROVAL (2027-01-02)"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      worker: {bearer: {methods: [GET], resources: ["${P}/*"]}}
+    site:
+      settings: {default_get: allow, knock_mode: invite-only}
+      rules:
+        - {actor: "*", resource: "/-pagelike/agent/*", method: "*", action: allow}
+    steps:
+      - as: anonymous
+        request: {method: GET, path: "/-pagelike/agent/credentials", headers: {Accept: application/ld+json}}
+        expect:
+          status: 401
+          headers: {Vary: "Authorization, Accept", Content-Type: application/ld+json}
+          body_contains: ['"error_description":"invalid or missing credentials"']
+      - as: worker
+        request: {method: GET, path: "/-pagelike/agent/knocks"}
+        expect: {status: 403}
+      - as: worker
+        request: {method: GET, path: "/-pagelike/agent/credentials"}
+        expect: {status: 200, body_contains: [AgentCredential], body_not_contains: [secret_hash, agt_]}
+      - as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/x-www-form-urlencoded}, body: "sub=worker"}
+        expect: {status: 403}
+
+  - id: authz.agent.authority
+    title: Catch-all rules confer no operator access and roleless delegators cannot grant roles
+    area: permissions-identity
+    feature: delegated invites
+    evidence: inferred
+    source: "R-PERM-SUBJECT (2027-01-02), Phase 2 security review of management rules and subset delegation in docs/spec/permissions-identity.md"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      member: {bearer: {}}
+      operator: {bearer: {}}
+      lead: {bearer: {max_depth: 1, max_active_children: 1, max_invites_hour: 1}}
+    site:
+      settings: {knock_mode: invite-only}
+      rules:
+        - {actor: users, resource: "/*", method: "*", action: allow}
+        - {actor: operator, resource: "/-pagelike/agent/*", method: "*", action: allow}
+    steps:
+      - as: member
+        request: {method: GET, path: "/-pagelike/agent/knocks"}
+        expect: {status: 403}
+      - as: member
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json}, body: '{}'}
+        expect: {status: 403}
+      - as: member
+        request: {method: GET, path: "/-pagelike/agent/credentials"}
+        expect: {status: 200, body_contains: [member], body_not_contains: [operator, lead]}
+      - as: operator
+        request: {method: GET, path: "/-pagelike/agent/credentials"}
+        expect: {status: 200, body_contains: [member, operator, lead]}
+      - name: a delegator cannot choose a subject even without a local account
+        as: lead
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json, Accept: application/json}, body: '{"sub":"reviewer"}'}
+        expect: {status: 400, body_contains: [InvalidGrant, server-assigned, omit sub, label], body_not_contains: [inv_]}
+      - as: lead
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json}, body: '{"roles":["admins"]}'}
+        expect: {status: 400, body_not_contains: [inv_]}
+      - as: lead
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json}, body: '{"roles":[]}'}
+        expect: {status: 201, body_contains: [AgentInvite]}
+
+  - id: authz.agent.delegation
+    title: Delegation attenuates the grant and revocation closes the tree
+    area: permissions-identity
+    feature: delegated invites
+    evidence: inferred
+    source: "R-PERM-SUBJECT (2027-01-02), Phase 2 subset delegation and cascading revocation applied to R-PERM-38 and R-PERM-71"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      lead:
+        roles: [readers]
+        bearer: {methods: [GET], resources: ["${P}/work/*"], max_depth: 1, max_active_children: 1, max_invites_hour: 1}
+    site:
+      settings: {default_get: deny, knock_mode: invite-only}
+      files:
+        - {path: "${P}/work/a.html", body: "<html><body>work item</body></html>"}
+      rules:
+        - {actor: readers, resource: "${P}/work/*", method: GET, action: allow}
+    steps:
+      - as: lead
+        request:
+          method: POST
+          path: /-pagelike/agent/invites
+          headers: {Content-Type: application/json}
+          body: '{"roles":["readers"],"methods":["GET"],"resources":["${P}/work-extra/*"]}'
+        expect: {status: 400, body_not_contains: [inv_]}
+      - as: lead
+        request:
+          method: POST
+          path: /-pagelike/agent/invites
+          headers: {Content-Type: application/json}
+          body: '{"roles":["readers"],"methods":["GET"],"resources":["${P}/work/a.html"],"uses":2}'
+        expect: {status: 201, body_contains: [AgentInvite, inv_]}
+        capture: {invite: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request:
+          method: POST
+          path: /-pagelike/agent/knock
+          headers: {Content-Type: application/x-www-form-urlencoded}
+          body: "label=worker&invite=${invite}"
+        expect: {status: 201, body_contains: [AgentCredential, delegated_by], body_not_contains: [kct_, user_code]}
+        capture:
+          access: 'body|regex:(agt_[A-Za-z0-9_-]+)'
+          child: 'body|regex:(ag_[a-f0-9]{32})'
+      - as: anonymous
+        request: {method: GET, path: "/-pagelike/whoami", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 200, body_contains: ['"sub":"${child}"', '"delegated_by":"lead"', '"label":"worker"']}
+      - as: anonymous
+        request: {method: GET, path: "${P}/work/a.html", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 200, body_contains: [work item]}
+      - as: anonymous
+        request: {method: GET, path: "${P}/work/b.html", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 403}
+      - as: lead
+        request: {method: GET, path: "/-pagelike/agent/credentials", headers: {Accept: application/json}}
+        expect: {status: 200, body_contains: ["${child}", lead], body_not_contains: [agt_, secret_hash]}
+        capture: {lead_id: 'body|regex:"parent_cred_id":"([a-f0-9]+)"'}
+      - as: lead
+        request: {method: DELETE, path: "/-pagelike/agent/credentials/${lead_id}"}
+        expect: {status: 204}
+      - as: anonymous
+        request: {method: GET, path: "${P}/work/a.html", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 401}
+      - as: anonymous
+        request:
+          method: POST
+          path: /-pagelike/agent/knock
+          headers: {Content-Type: application/x-www-form-urlencoded}
+          body: "invite=${invite}"
+        expect: {status: 403}
+
+  - id: authz.agent.invite-inherit
+    title: Delegated invites inherit omitted scope fields and explain invalid fields
+    area: permissions-identity
+    feature: delegated invites
+    evidence: inferred
+    source: "R-PERM-SUBJECT (2027-01-02), Phase 2 delegation UX: omitted fields inherit caller ceiling; invalid invite payloads list accepted JSON keys"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      lead:
+        roles: [readers]
+        bearer: {methods: [GET, PUT], resources: ["${P}/work/*"], max_depth: 1, max_active_children: 1, max_invites_hour: 2}
+    site:
+      settings: {default_get: deny, knock_mode: invite-only}
+      files:
+        - {path: "${P}/work/a.html", body: "<html><body>work item</body></html>"}
+        - {path: "${P}/other.html", body: "<html><body>other</body></html>"}
+      rules:
+        - {actor: readers, resource: "${P}/work/*", method: [GET, PUT], action: allow}
+        - {actor: readers, resource: "${P}/other.html", method: GET, action: allow}
+    steps:
+      - as: lead
+        request:
+          method: POST
+          path: /-pagelike/agent/invites
+          headers: {Content-Type: application/json, Accept: application/json}
+          body: '{"max_uses":1}'
+        expect:
+          status: 400
+          body_contains: ['"error":"InvalidGrant"', '"error_description":"invalid invite request; accepted fields:', sub, roles, resources, methods, ttl, uses, max_depth, label]
+          body_not_contains: [inv_]
+      - as: lead
+        request:
+          method: POST
+          path: /-pagelike/agent/invites
+          headers: {Content-Type: application/json, Accept: application/json}
+          body: '{}'
+        expect: {status: 201, body_contains: [inv_, '"roles":["readers"]', '"methods":["GET","PUT"]']}
+        capture: {invite: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request:
+          method: POST
+          path: /-pagelike/agent/knock
+          headers: {Content-Type: application/json, Accept: application/json}
+          body: '{"label":"worker-inh","invite":"${invite}"}'
+        expect: {status: 201, body_contains: [agt_, '"roles":["readers"]']}
+        capture:
+          access: 'body|regex:(agt_[A-Za-z0-9_-]+)'
+          child: 'body|regex:(ag_[a-f0-9]{32})'
+      - as: anonymous
+        request: {method: GET, path: "/-pagelike/whoami", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 200, body_contains: ['"sub":"${child}"', '"delegated_by":"lead"', '"label":"worker-inh"']}
+      - as: anonymous
+        request: {method: GET, path: "${P}/work/a.html", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 200, body_contains: [work item]}
+      - as: anonymous
+        request: {method: GET, path: "${P}/other.html", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 403}

@@ -47,6 +47,66 @@ CREATE TABLE IF NOT EXISTS agent_credentials (
 CREATE INDEX IF NOT EXISTS agent_credentials_sub ON agent_credentials(sub);
 CREATE INDEX IF NOT EXISTS agent_credentials_parent ON agent_credentials(parent_cred_id);
 CREATE INDEX IF NOT EXISTS agent_credentials_expires ON agent_credentials(expires_ms);
+
+CREATE TABLE IF NOT EXISTS agent_knocks (
+	id TEXT PRIMARY KEY,
+	continuation_hash TEXT UNIQUE,
+	user_code TEXT NOT NULL DEFAULT '',
+	version INTEGER NOT NULL DEFAULT 1,
+	worker_ttl_ms INTEGER NOT NULL DEFAULT 0,
+	depth_remaining INTEGER NOT NULL DEFAULT 0,
+	max_active_children INTEGER NOT NULL DEFAULT 0,
+	max_invites_hour INTEGER NOT NULL DEFAULT 0,
+	issuer_id TEXT NOT NULL DEFAULT '',
+	parent_cred_id TEXT NOT NULL DEFAULT '',
+	auth_kind TEXT NOT NULL DEFAULT 'bearer',
+	key_id TEXT,
+	public_jwk TEXT,
+	sub TEXT NOT NULL DEFAULT '',
+	label TEXT NOT NULL DEFAULT '',
+	message TEXT NOT NULL DEFAULT '',
+	roles TEXT NOT NULL DEFAULT '[]',
+	resources TEXT NOT NULL DEFAULT '[]',
+	methods TEXT NOT NULL DEFAULT '[]',
+	sponsor TEXT NOT NULL DEFAULT '',
+	invite_id TEXT,
+	credential_id TEXT,
+	status TEXT NOT NULL DEFAULT 'pending',
+	created_ms INTEGER NOT NULL,
+	expires_ms INTEGER NOT NULL,
+	decided_ms INTEGER,
+	decided_by TEXT,
+	claimed_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS agent_knocks_pending ON agent_knocks(status, expires_ms);
+
+-- Keep the rolling budget even when the janitor removes a spent invite.
+CREATE TABLE IF NOT EXISTS agent_issuance (parent_cred_id TEXT NOT NULL, created_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS agent_issuance_parent ON agent_issuance(parent_cred_id, created_ms);
+
+CREATE TABLE IF NOT EXISTS agent_invites (
+	issuer_id TEXT NOT NULL DEFAULT '',
+	sub TEXT NOT NULL DEFAULT '',
+	id TEXT PRIMARY KEY,
+	secret_hash TEXT NOT NULL UNIQUE,
+	prefix TEXT NOT NULL DEFAULT '',
+	parent_cred_id TEXT NOT NULL DEFAULT '',
+	sponsor TEXT NOT NULL DEFAULT '',
+	delegated_by TEXT NOT NULL DEFAULT '',
+	roles TEXT NOT NULL DEFAULT '[]',
+	resources TEXT NOT NULL DEFAULT '[]',
+	methods TEXT NOT NULL DEFAULT '[]',
+	depth_remaining INTEGER NOT NULL DEFAULT 0,
+	max_active_children INTEGER NOT NULL DEFAULT 0,
+	max_invites_hour INTEGER NOT NULL DEFAULT 0,
+	worker_ttl_ms INTEGER NOT NULL DEFAULT 0,
+	label TEXT NOT NULL DEFAULT '',
+	uses_remaining INTEGER NOT NULL DEFAULT 1,
+	created_ms INTEGER NOT NULL,
+	expires_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_invites_parent ON agent_invites(parent_cred_id, created_ms);
+CREATE INDEX IF NOT EXISTS agent_invites_expires ON agent_invites(expires_ms);
 `
 
 // CredentialOptions describes an operator-issued credential. A zero TTL
@@ -84,9 +144,22 @@ func stringArray(v []string) string {
 }
 
 var agentSubject = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var ErrInvalidSub = errors.New("identity: invalid agent subject")
+
+// R-PERM-SUBJECT reserves this namespace for server-assigned identities.
+func delegatedName(sub string) bool { return strings.HasPrefix(strings.ToLower(sub), "ag_") }
+
+// ValidateSub rejects reserved names, actor syntax and membership tokens.
+func ValidateSub(sub string) error {
+	if delegatedName(sub) || !agentSubject.MatchString(sub) || strings.EqualFold(sub, "users") || strings.EqualFold(sub, "authenticated") {
+		return ErrInvalidSub
+	}
+	return nil
+}
 
 // agentTables reports whether this site has agent tables, and makes them
-// first when create is set. A site has them from its first credential and not before: most sites never use agent sign-in, and a managed
+// first when create is set. A site has them from its first credential, knock
+// or invite and not before: most sites never use agent sign-in, and a managed
 // host cannot. Whatever only reads or ends agent state finds nothing on a
 // site without them, and makes nothing there.
 func (u *Users) agentTables(ctx context.Context, create bool) (bool, error) {
@@ -106,7 +179,7 @@ func (u *Users) agentTables(ctx context.Context, create bool) (bool, error) {
 	// Asked each time while there are none: the command line makes them in
 	// another process. The last table of the schema stands for all of it.
 	var one int
-	err := u.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_credentials'`).Scan(&one)
+	err := u.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_invites'`).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -147,8 +220,10 @@ func agentToken(prefix string) string {
 }
 
 func mintBearer(ctx context.Context, db agentDB, o CredentialOptions, now time.Time) (string, *Credential, error) {
-	if !agentSubject.MatchString(o.Sub) || strings.EqualFold(o.Sub, "users") || strings.EqualFold(o.Sub, "authenticated") {
-		return "", nil, errors.New("identity: invalid agent subject")
+	if o.ParentCredID == "" {
+		if err := ValidateSub(o.Sub); err != nil {
+			return "", nil, err
+		}
 	}
 	if o.TTL < 0 || o.DepthRemaining < 0 || o.MaxActiveChildren < 0 || o.MaxInvitesHour < 0 {
 		return "", nil, errors.New("identity: negative credential lifetime or limit")
@@ -159,7 +234,12 @@ func mintBearer(ctx context.Context, db agentDB, o CredentialOptions, now time.T
 		Roles: o.Roles, Resources: o.Resources, Methods: o.Methods,
 		Sponsor: o.Sponsor, DelegatedBy: o.DelegatedBy, ParentCredID: o.ParentCredID,
 		DepthRemaining: o.DepthRemaining, MaxActiveChildren: o.MaxActiveChildren, MaxInvitesHour: o.MaxInvitesHour,
-		Status: "active", Label: strings.TrimSpace(o.Label), CreatedMS: now.UnixMilli(),
+		Status: "active", Label: cleanText(o.Label, 64), CreatedMS: now.UnixMilli(),
+	}
+	// Only the mint knows the child ID. Never trust a supplied subject,
+	// including one stored in an older invite or approved knock.
+	if o.ParentCredID != "" {
+		c.Sub = "ag_" + c.ID
 	}
 	if o.TTL > 0 {
 		c.ExpiresMS = now.Add(o.TTL).UnixMilli()
@@ -199,11 +279,29 @@ func scanCredential(row interface{ Scan(...any) error }, extra ...any) (*Credent
 }
 
 func (u *Users) ListCredentials(ctx context.Context) ([]Credential, error) {
+	return u.listCredentials(ctx, "", false)
+}
+
+// CredentialTree confines management queries to this credential and,
+// for delegators, its descendants.
+func (u *Users) CredentialTree(ctx context.Context, root string, recursive bool) ([]Credential, error) {
+	if root == "" {
+		return nil, ErrAdmission
+	}
+	return u.listCredentials(ctx, root, recursive)
+}
+
+func (u *Users) listCredentials(ctx context.Context, root string, recursive bool) ([]Credential, error) {
 	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
 		return nil, err
 	}
 	q := `SELECT ` + credentialColumns + ` FROM agent_credentials`
-	rows, err := u.DB.QueryContext(ctx, q+" ORDER BY created_ms, id")
+	var args []any
+	if root != "" {
+		q = descendants + q + " WHERE id IN (SELECT id FROM descendants)"
+		args = []any{root, recursive}
+	}
+	rows, err := u.DB.QueryContext(ctx, q+" ORDER BY created_ms, id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -275,10 +373,21 @@ func (u *Users) CredentialActive(ctx context.Context, id string) bool {
 		AND (expires_ms=0 OR expires_ms>?)`, id, time.Now().UnixMilli()).Scan(&one) == nil
 }
 
-// store.Open configures _txlock=immediate. Acquire the writer before
-// reading the revocation tree.
+// agentWrite changes agent state that is already there: on a site without
+// agent tables there is no such row, which it says as sql.ErrNoRows.
 func (u *Users) agentWrite(ctx context.Context, fn func(*sql.Tx, time.Time) error) error {
-	if ok, err := u.agentTables(ctx, false); err != nil {
+	return u.agentTx(ctx, false, fn)
+}
+
+// agentCreate is agentWrite for what may be a site's first agent state.
+func (u *Users) agentCreate(ctx context.Context, fn func(*sql.Tx, time.Time) error) error {
+	return u.agentTx(ctx, true, fn)
+}
+
+// store.Open configures _txlock=immediate. Acquire the writer before
+// reading any admission limits, liveness or version preconditions.
+func (u *Users) agentTx(ctx context.Context, create bool, fn func(*sql.Tx, time.Time) error) error {
+	if ok, err := u.agentTables(ctx, create); err != nil {
 		return err
 	} else if !ok {
 		return sql.ErrNoRows
@@ -301,10 +410,47 @@ const descendants = `WITH RECURSIVE descendants(id) AS (
 ) `
 
 func (u *Users) RevokeCredential(ctx context.Context, id string, cascade bool) error {
+	return u.RevokeManaged(ctx, id, Approver{Sub: "cli"}, true, &cascade)
+}
+
+// RevokeManaged checks the credential-backed actor and the target tree
+// under the same write lock as revocation. A nil cascade uses the target's depth.
+func (u *Users) RevokeManaged(ctx context.Context, id string, by Approver, operator bool, cascade *bool) error {
 	return u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
+		if by.CredentialID != "" {
+			c, err := activeIssuer(ctx, tx, by.CredentialID, now)
+			if err != nil {
+				return err
+			}
+			if c.ParentCredID != "" {
+				operator = false
+			}
+			if !operator && c.ID != id {
+				if c.DepthRemaining <= 0 {
+					return ErrAdmission
+				}
+				var inTree bool
+				if err := tx.QueryRowContext(ctx, descendants+`SELECT EXISTS(SELECT 1 FROM descendants WHERE id=?)`, c.ID, true, id).Scan(&inTree); err != nil {
+					return err
+				}
+				if !inTree {
+					return ErrAdmission
+				}
+			}
+		} else if !operator {
+			return ErrAdmission
+		}
+		var recursive bool
+		if cascade == nil {
+			if err := tx.QueryRowContext(ctx, `SELECT depth_remaining>0 FROM agent_credentials WHERE id=?`, id).Scan(&recursive); err != nil {
+				return err
+			}
+		} else {
+			recursive = *cascade
+		}
 		res, err := tx.ExecContext(ctx, descendants+`UPDATE agent_credentials SET status='revoked',
 			revoked_ms=CASE WHEN status='active' THEN ? ELSE revoked_ms END
-			WHERE id IN (SELECT id FROM descendants)`, id, cascade, now.UnixMilli())
+			WHERE id IN (SELECT id FROM descendants)`, id, recursive, now.UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -313,7 +459,7 @@ func (u *Users) RevokeCredential(ctx context.Context, id string, cascade bool) e
 		} else if n == 0 {
 			return sql.ErrNoRows
 		}
-		return nil
+		return invalidateDelegations(ctx, tx, now)
 	})
 }
 
@@ -326,8 +472,19 @@ func (u *Users) RevokeCredentialsBySub(ctx context.Context, sub string) error {
 			WHERE sub=? AND status='active'`, now.UnixMilli(), sub); err != nil {
 			return err
 		}
-		return nil
+		return invalidateDelegations(ctx, tx, now)
 	})
+}
+
+func invalidateDelegations(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	const revoked = `(SELECT id FROM agent_credentials WHERE status='revoked')`
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_knocks SET status='denied', continuation_hash=NULL,
+		version=version+1, decided_ms=? WHERE claimed_ms IS NULL AND status IN ('pending','approved')
+		AND (issuer_id IN `+revoked+` OR parent_cred_id IN `+revoked+` OR invite_id IN (SELECT id FROM agent_invites WHERE parent_cred_id IN `+revoked+`))`, now.UnixMilli()); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM agent_invites WHERE issuer_id IN `+revoked+` OR parent_cred_id IN `+revoked)
+	return err
 }
 
 // PruneAgents retains ended credentials for the same grace period as sessions.
@@ -336,9 +493,15 @@ func (u *Users) PruneAgents(ctx context.Context) error {
 		return err
 	}
 	return u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
+		if err := expireKnocks(ctx, tx, now); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `
-			DELETE FROM agent_credentials WHERE (expires_ms > 0 AND expires_ms <= ?1)
-				OR (status='revoked' AND revoked_ms <= ?1);`, now.Add(-sessionGrace).UnixMilli())
+			DELETE FROM agent_knocks WHERE continuation_hash IS NULL AND (claimed_ms IS NOT NULL OR status IN ('denied','expired')) AND COALESCE(claimed_ms,decided_ms) <= ?2;
+			DELETE FROM agent_invites WHERE expires_ms <= ?1 OR uses_remaining <= 0;
+			DELETE FROM agent_issuance WHERE created_ms <= ?3;
+			DELETE FROM agent_credentials WHERE (expires_ms > 0 AND expires_ms <= ?2)
+				OR (status='revoked' AND revoked_ms <= ?2);`, now.UnixMilli(), now.Add(-sessionGrace).UnixMilli(), now.Add(-time.Hour).UnixMilli())
 		return err
 	})
 }
