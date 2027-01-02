@@ -1021,16 +1021,24 @@ For each public-plane request (the steps before 3 belong to other areas):
   sets the status. Integers 100–599 are accepted, and a numeric string is
   converted. Anything else is a runtime error. `Context.response.body =
   <string>` replaces the body bytes (UTF-8, sent as given, **not**
-  re-serialized) and recomputes `Content-Length`. When the body is replaced,
-  pagelike removes `ETag` and `Content-Range` (pagelike decision, low). Other
-  headers stay, including `Content-Type`. These are the only assignments that
-  take effect.
+  re-serialized) and recomputes `Content-Length`. When the body is replaced on
+  a non-`4xx` response (or when a processor changes the status into or out of
+  `4xx` while replacing the body), pagelike removes `ETag` and `Content-Range`
+  because they described the old representation bytes (RFC 9110 §8.8.3, §14.4;
+  pagelike decision, low). When a `4xx` core response stays `4xx` (such as
+  `412 Precondition Failed` carrying the stored target's `ETag`, or `416 Range
+  Not Satisfiable` carrying `Content-Range`), `ETag` and `Content-Range`
+  describe the stored target resource rather than the error payload and are
+  preserved so clients can retry conditional requests. Other headers stay,
+  including `Content-Type`. These are the only assignments that take effect.
 - **Evidence:** documented. **Source:** D-PROC §Reading and writing the
   response, §Quick example (body), D-BLOG (status). BJ-CORS:21-25 ("the
   executor reads back only status and body"). **Confidence:** high
   (status, body), low (header clean-up).
 - **Cases:** `reacting.processor.custom-404`,
-  `reacting.processor.build-a-blog-status-rewrite`.
+  `reacting.processor.build-a-blog-status-rewrite`,
+  `reacting.processor.412-body-keeps-etag`,
+  `reacting.processor.2xx-body-drops-etag`.
 
 ### R-REACT-45 — Header writes and JS mutation do not take effect
 - **Behavior:**

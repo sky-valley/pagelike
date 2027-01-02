@@ -858,3 +858,115 @@ cases:
         as: anonymous
         request: {method: GET, path: "${P}/d/secret.html"}
         expect: {status: 401, body_contains: ["custom-denial-page"], body_not_contains: ["classified"]}
+
+  - id: reacting.processor.412-body-keeps-etag
+    title: Enriching a 412 response body in a processor preserves the stored target ETag for retries
+    feature: processor (body assignment, 412 ETag preservation)
+    evidence: inferred
+    source: "RFC 9110 §8.8.3 (ETag on 412 identifies the stored resource, not the error payload); docs reference/reading-and-writing/PUT-method §Concurrency (snapshot 2026-09-28); spec R-REACT-44"
+    confidence: high
+    requires: [sessel]
+    live: true
+    notes: "spec: R-REACT-44. Enriching Context.response.body on a 412 Precondition Failed must keep ETag so clients can retry conditional writes."
+    site: *doc_site
+    steps:
+      - name: install a 412 body-enriching processor
+        as: anonymous
+        request:
+          method: PUT
+          path: "${P}/r/processors.html"
+          headers: {Content-Type: text/html}
+          body: |
+            <!DOCTYPE html>
+            <html><body>
+            <div hidden itemscope itemtype="https://pagelove.org/Processor">
+              <meta itemprop="resource" content="${P}/d/*">
+              <meta itemprop="method" content="PUT">
+              <meta itemprop="status" content="412">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema Context url("https://pagelove.org/Context");
+                  Context.response.body = Context.response.body + "<p>retry with current ETag</p>"
+                </script>
+              </div>
+            </div>
+            </body></html>
+        expect: {status: [200, 201, 204]}
+      - name: read the current ETag
+        as: anonymous
+        request: {method: GET, path: "${P}/d/doc.html"}
+        expect: {status: 200, headers_present: [ETag]}
+        capture: {e1: header.ETag}
+      - name: stale conditional PUT gets enriched 412 with the current ETag intact
+        as: anonymous
+        request:
+          method: PUT
+          path: "${P}/d/doc.html"
+          headers: {If-Match: '"stale-tag"', Content-Type: text/html}
+          body: |
+            <!DOCTYPE html>
+            <html><body><h1>Updated page</h1></body></html>
+        expect:
+          status: 412
+          headers_present: [ETag]
+          etag_equals: "${e1}"
+          body_contains: ["retry with current ETag"]
+        capture: {e_retry: header.ETag}
+      - name: retrying PUT with the ETag from the enriched 412 succeeds
+        as: anonymous
+        request:
+          method: PUT
+          path: "${P}/d/doc.html"
+          headers: {If-Match: "${e_retry}", Content-Type: text/html}
+          body: |
+            <!DOCTYPE html>
+            <html><body><h1>Updated page</h1></body></html>
+        expect: {status: [200, 201, 204]}
+
+  - id: reacting.processor.2xx-body-drops-etag
+    title: Replacing a 2xx response body in a processor strips ETag and Content-Range
+    feature: processor (body assignment, 2xx validator cleanup)
+    evidence: inferred
+    source: "RFC 9110 §8.8.3, §14.4 (mutating a 2xx representation invalidates ETag and Content-Range); spec R-REACT-44"
+    confidence: high
+    requires: [sessel]
+    live: true
+    notes: "spec: R-REACT-44. Replacing Context.response.body on 200 or 206 must remove ETag and Content-Range."
+    site: *doc_site
+    steps:
+      - name: install a 2xx body-replacing processor
+        as: anonymous
+        request:
+          method: PUT
+          path: "${P}/r/processors.html"
+          headers: {Content-Type: text/html}
+          body: |
+            <!DOCTYPE html>
+            <html><body>
+            <div hidden itemscope itemtype="https://pagelove.org/Processor">
+              <meta itemprop="resource" content="${P}/d/*">
+              <meta itemprop="method" content="GET">
+              <meta itemprop="status" content="2xx">
+              <div itemprop="action" itemscope itemtype="https://pagelove.org/Sessel">
+                <script itemprop="source" type="text/sessel">
+                  @schema Context url("https://pagelove.org/Context");
+                  Context.response.body = "replaced-body"
+                </script>
+              </div>
+            </div>
+            </body></html>
+        expect: {status: [200, 201, 204]}
+      - name: 200 body replacement drops ETag
+        as: anonymous
+        request: {method: GET, path: "${P}/d/doc.html"}
+        expect:
+          status: 200
+          body: "replaced-body"
+          headers_absent: [ETag]
+      - name: 206 body replacement drops ETag and Content-Range
+        as: anonymous
+        request: {method: GET, path: "${P}/d/doc.html", headers: {Range: "selector=h1"}}
+        expect:
+          status: 206
+          body: "replaced-body"
+          headers_absent: [ETag, Content-Range]
