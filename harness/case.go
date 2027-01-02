@@ -67,6 +67,7 @@ type Actor struct {
 	Name          string       `yaml:"name"`
 	Roles         []string     `yaml:"roles"`
 	Bearer        *BearerScope `yaml:"bearer"`
+	Ed25519       bool         `yaml:"ed25519"`
 }
 
 // BearerScope selects a freshly minted local credential instead of a login.

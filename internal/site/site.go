@@ -88,20 +88,19 @@ type Settings struct {
 
 // AgentAuthSettings configures public agent admission. Lifetimes are Go durations.
 type AgentAuthSettings struct {
-	KnockMode        string `json:"knock_mode"`
-	MaxPending       int    `json:"max_pending"`
-	KnockTTL         string `json:"knock_ttl,omitempty"`
-	DefaultWorkerTTL string `json:"default_worker_ttl,omitempty"`
-	MaxChildTTL      string `json:"max_child_ttl,omitempty"`
-	AllowBearerKnock bool   `json:"allow_bearer_knock"`
+	KnockMode              string   `json:"knock_mode"`
+	MaxPending             int      `json:"max_pending"`
+	KnockTTL               string   `json:"knock_ttl,omitempty"`
+	DefaultWorkerTTL       string   `json:"default_worker_ttl,omitempty"`
+	MaxChildTTL            string   `json:"max_child_ttl,omitempty"`
+	AllowBearerKnock       bool     `json:"allow_bearer_knock"`
+	TrustedSignatureAgents []string `json:"trusted_signature_agents,omitempty"`
 }
 
 // Admission validates the same lifetime policy for the CLI and public plane.
 func (s AgentAuthSettings) Admission() (identity.Admission, error) {
 	a := identity.Admission{Mode: s.KnockMode, MaxPending: s.MaxPending, KnockTTL: 15 * time.Minute, WorkerTTL: 4 * time.Hour, MaxChildTTL: 24 * time.Hour}
-	if !s.AllowBearerKnock {
-		a.Mode = "closed"
-	}
+	a.AllowBearerKnock = s.AllowBearerKnock
 	if s.MaxPending < 1 || (s.KnockMode != "closed" && s.KnockMode != "invite-only" && s.KnockMode != "open") {
 		return a, errors.New("invalid knock mode or pending limit")
 	}
@@ -227,6 +226,7 @@ func (s *Site) Settings() Settings {
 func (s Settings) copy() Settings {
 	if s.AgentAuth != nil {
 		a := *s.AgentAuth
+		a.TrustedSignatureAgents = append([]string(nil), a.TrustedSignatureAgents...)
 		s.AgentAuth = &a
 	}
 	return s

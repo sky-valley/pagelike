@@ -26,32 +26,46 @@ import (
 var agentOrigins = http.NewCrossOriginProtection()
 
 type agentInput struct {
-	Sub            string   `json:"sub"`
-	RequestedSub   string   `json:"requested_sub"`
-	Label          string   `json:"label"`
-	Purpose        string   `json:"purpose"`
-	Message        string   `json:"message"`
-	Invite         string   `json:"invite"`
-	Code           string   `json:"user_code"`
-	ApprovalDigest string   `json:"approval_digest"`
-	Roles          []string `json:"roles"`
-	Resources      []string `json:"resources"`
-	Methods        []string `json:"methods"`
-	TTL            string   `json:"ttl"`
-	WorkerTTL      string   `json:"worker_ttl"`
-	InviteTTL      string   `json:"invite_ttl"`
-	Uses           *int     `json:"uses"`
-	Depth          int      `json:"max_depth"`
-	Children       int      `json:"max_active_children"`
-	Hour           int      `json:"max_invites_hour"`
+	PublicKey      json.RawMessage `json:"public_key"`
+	AuthKind       string          `json:"auth_kind"`
+	Sub            string          `json:"sub"`
+	RequestedSub   string          `json:"requested_sub"`
+	Label          string          `json:"label"`
+	Purpose        string          `json:"purpose"`
+	Message        string          `json:"message"`
+	Invite         string          `json:"invite"`
+	Code           string          `json:"user_code"`
+	ApprovalDigest string          `json:"approval_digest"`
+	Roles          []string        `json:"roles"`
+	Resources      []string        `json:"resources"`
+	Methods        []string        `json:"methods"`
+	TTL            string          `json:"ttl"`
+	WorkerTTL      string          `json:"worker_ttl"`
+	InviteTTL      string          `json:"invite_ttl"`
+	Uses           *int            `json:"uses"`
+	Depth          int             `json:"max_depth"`
+	Children       int             `json:"max_active_children"`
+	Hour           int             `json:"max_invites_hour"`
+}
+
+func (v agentInput) publicKey() string {
+	var compact string
+	if json.Unmarshal(v.PublicKey, &compact) == nil && strings.HasPrefix(compact, "ed25519:") {
+		return compact
+	}
+	return string(v.PublicKey)
 }
 
 func readAgentInput(w http.ResponseWriter, r *http.Request) (agentInput, error) {
-	var v agentInput
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 	if err != nil {
-		return v, errdoc.New(413, "TooLarge", "agent body limit is 4096 bytes")
+		return agentInput{}, errdoc.New(413, "TooLarge", "agent body limit is 4096 bytes")
 	}
+	return decodeAgentInput(r, data)
+}
+
+func decodeAgentInput(r *http.Request, data []byte) (agentInput, error) {
+	var v agentInput
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch media {
 	case "application/json", "application/ld+json":
@@ -70,6 +84,13 @@ func readAgentInput(w http.ResponseWriter, r *http.Request) (agentInput, error) 
 		v.ApprovalDigest = form.Get("approval_digest")
 		if form.Has("continuation_token") {
 			return v, identity.ErrGrant
+		}
+		v.AuthKind = form.Get("auth_kind")
+		if form.Has("public_key") {
+			if len(form["public_key"]) != 1 {
+				return v, identity.ErrGrant
+			}
+			v.PublicKey = json.RawMessage(form.Get("public_key"))
 		}
 		v.TTL, v.WorkerTTL, v.InviteTTL = form.Get("ttl"), form.Get("worker_ttl"), form.Get("invite_ttl")
 		for key, dest := range map[string]*[]string{"roles": &v.Roles, "resources": &v.Resources, "methods": &v.Methods} {
@@ -152,6 +173,8 @@ func (p *Public) agentError(w http.ResponseWriter, r *http.Request, rc *reqCtx, 
 		e = errdoc.New(429, "TooManyRequests", "agent rate, pending-knock, or delegation quota reached; retry after Retry-After")
 	case errors.Is(err, identity.ErrDigest):
 		e = errdoc.New(409, "Conflict", "approval_digest missing or does not match the current pending knock; refetch /-pagelike/agent/knocks and retry")
+	case errors.Is(err, identity.ErrConflict):
+		e = errdoc.New(409, "Conflict", "signing key is already registered")
 	case errors.Is(err, identity.ErrGone):
 		e = errdoc.New(410, "Gone", "knock has expired or was already claimed")
 	case errors.Is(err, identity.ErrVersion):
@@ -232,7 +255,7 @@ func (p *Public) agentRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 	return nil
 }
 
-const knockMethodHint = "use POST /-pagelike/agent/knock with JSON or form fields: sub, label, purpose, optional invite, roles, resources, methods (send Accept: application/json for JSON responses)"
+const knockMethodHint = "use POST /-pagelike/agent/knock with JSON or form fields: sub, label, purpose, optional invite, roles, resources, methods, or public_key with an RFC 9421 self-signature (send Accept: application/json for JSON responses)"
 
 func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx, route []string, a identity.Admission) error {
 	ctx, u := r.Context(), rc.site.Users
@@ -241,14 +264,29 @@ func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 		if a.Mode == "closed" {
 			return identity.ErrAdmission
 		}
-		in, err := readAgentInput(w, r)
-		if err != nil {
-			return err
+		var in agentInput
+		if rc.signedInput != nil {
+			in = *rc.signedInput
+			if in.AuthKind != "" && in.AuthKind != "http-sig" {
+				return identity.ErrGrant
+			}
+		} else {
+			var err error
+			in, err = readAgentInput(w, r)
+			if err != nil {
+				return err
+			}
+			if in.PublicKey != nil || in.AuthKind != "" && in.AuthKind != "bearer" {
+				return identity.ErrInvalidCredentials
+			}
+			if !a.AllowBearerKnock {
+				return identity.ErrAdmission
+			}
 		}
 		if in.Invite == "" && !rc.site.KnockThrottle.Take(p.clientAddr(r)) {
 			return identity.ErrQuota
 		}
-		result, err := u.CreateKnock(ctx, a, identity.KnockRequest{Sub: in.Sub, Label: in.Label, Message: in.Message, Invite: in.Invite, Roles: in.Roles, Methods: in.Methods, Resources: in.Resources})
+		result, err := u.CreateKnock(ctx, a, identity.KnockRequest{Proof: rc.proof, Sub: in.Sub, Label: in.Label, Message: in.Message, Invite: in.Invite, Roles: in.Roles, Methods: in.Methods, Resources: in.Resources})
 		if err != nil {
 			return err
 		}
@@ -262,7 +300,10 @@ func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 			w.Header().Set("ETag", knockTag(k))
 			w.Header().Set("Retry-After", "5")
 			item := knockItem(k)
-			item["user_code"], item["continuation_token"] = result.UserCode, result.ContinuationToken
+			item["user_code"] = result.UserCode
+			if result.ContinuationToken != "" {
+				item["continuation_token"] = result.ContinuationToken
+			}
 			writeAgent(w, r, 202, "AgentKnock", false, item)
 		}
 		return nil
@@ -270,10 +311,16 @@ func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 		w.Header().Set("Allow", http.MethodPost)
 		return errdoc.New(http.StatusMethodNotAllowed, "MethodNotAllowed", knockMethodHint)
 	case len(route) == 2 && r.Method == "GET":
-		if rc.continuation == "" {
+		var result *identity.AdmissionResult
+		var err error
+		switch {
+		case rc.proof != nil:
+			result, err = u.PollSignedKnock(ctx, route[1], rc.proof)
+		case rc.continuation != "":
+			result, err = u.PollKnock(ctx, route[1], rc.continuation)
+		default:
 			return identity.ErrInvalidCredentials
 		}
-		result, err := u.PollKnock(ctx, route[1], rc.continuation)
 		if err != nil {
 			return err
 		}
@@ -450,6 +497,9 @@ func knockItem(k *identity.Knock) agentItem {
 	v := grantItem(k.Grant)
 	v["approval_digest"] = k.ApprovalDigest()
 	v["auth_kind"] = k.AuthKind
+	if k.KeyID != "" {
+		v["key_id"], v["public_jwk"] = k.KeyID, json.RawMessage(k.PublicJWK)
+	}
 	v["id"], v["status"], v["purpose"], v["etag"], v["version"] = k.ID, k.Status, k.Message, knockTag(k), k.Version
 	v["created_at"], v["expires_at"], v["decided_by"] = agentTime(k.CreatedMS), agentTime(k.ExpiresMS), k.DecidedBy
 	if k.CredentialID != "" {
@@ -462,6 +512,9 @@ func credentialItem(c *identity.Credential, token string) agentItem {
 	v := agentItem{"id": c.ID, "sub": c.Sub, "label": c.Label, "auth_kind": c.AuthKind, "status": c.Status, "roles": c.Roles, "resources": c.Resources,
 		"methods": c.Methods, "depth_remaining": c.DepthRemaining, "parent_cred_id": c.ParentCredID, "sponsor": c.Sponsor, "delegated_by": c.DelegatedBy,
 		"max_active_children": c.MaxActiveChildren, "max_invites_hour": c.MaxInvitesHour, "created_at": agentTime(c.CreatedMS), "expires_at": agentTime(c.ExpiresMS)}
+	if c.KeyID != "" {
+		v["key_id"], v["public_jwk"] = c.KeyID, json.RawMessage(c.PublicJWK)
+	}
 	if token != "" {
 		v["access_token"] = token
 	}
@@ -504,7 +557,11 @@ func writeAgent(w http.ResponseWriter, r *http.Request, status int, kind string,
 			}
 			values, ok := item[key].([]string)
 			if !ok {
-				values = []string{fmt.Sprint(item[key])}
+				if raw, ok := item[key].(json.RawMessage); ok {
+					values = []string{string(raw)}
+				} else {
+					values = []string{fmt.Sprint(item[key])}
+				}
 			}
 			for _, v := range values {
 				fmt.Fprintf(w, `<dt>%s</dt><dd itemprop="%s"%s>%s</dd>`, esc(key), esc(key), trust, esc(v))

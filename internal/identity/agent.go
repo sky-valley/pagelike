@@ -16,7 +16,7 @@ import (
 )
 
 // Agent state lives only in site.db, outside the document store and its
-// generation counter. Only the hash and a short prefix of the bearer persist.
+// generation counter. A bearer secret and a signing key are alternatives.
 const agentSchema = `
 CREATE TABLE IF NOT EXISTS agent_credentials (
 	id TEXT PRIMARY KEY,
@@ -107,6 +107,14 @@ CREATE TABLE IF NOT EXISTS agent_invites (
 );
 CREATE INDEX IF NOT EXISTS agent_invites_parent ON agent_invites(parent_cred_id, created_ms);
 CREATE INDEX IF NOT EXISTS agent_invites_expires ON agent_invites(expires_ms);
+
+CREATE TABLE IF NOT EXISTS agent_nonces (
+	key_id TEXT NOT NULL,
+	nonce TEXT NOT NULL,
+	expires_ms INTEGER NOT NULL,
+	PRIMARY KEY (key_id, nonce)
+);
+CREATE INDEX IF NOT EXISTS agent_nonces_expires ON agent_nonces(expires_ms);
 `
 
 // CredentialOptions describes an operator-issued credential. A zero TTL
@@ -123,6 +131,7 @@ type CredentialOptions struct {
 // Credential is safe to list. Neither the token nor its hash is included.
 type Credential struct {
 	ID, Sub, AuthKind, Prefix                         string
+	KeyID, PublicJWK                                  string
 	Roles, Resources, Methods                         []string
 	Sponsor, DelegatedBy, ParentCredID                string
 	DepthRemaining, MaxActiveChildren, MaxInvitesHour int
@@ -159,7 +168,7 @@ func (u *Users) CreateBearerCredential(ctx context.Context, o CredentialOptions)
 	if err := u.schema(); err != nil {
 		return "", nil, err
 	}
-	return mintBearer(ctx, u.DB, o, time.Now())
+	return mintCredential(ctx, u.DB, o, time.Now(), nil)
 }
 
 type agentDB interface {
@@ -173,47 +182,57 @@ func agentToken(prefix string) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
-func mintBearer(ctx context.Context, db agentDB, o CredentialOptions, now time.Time) (string, *Credential, error) {
+func mintCredential(ctx context.Context, db agentDB, o CredentialOptions, now time.Time, proof *SignatureProof) (string, *Credential, error) {
 	if err := ValidateSub(o.Sub); err != nil {
 		return "", nil, err
 	}
 	if o.TTL < 0 || o.DepthRemaining < 0 || o.MaxActiveChildren < 0 || o.MaxInvitesHour < 0 {
 		return "", nil, errors.New("identity: negative credential lifetime or limit")
 	}
-	token := agentToken("agt_")
+	var token, hash string
 	c := &Credential{
-		ID: randHex(16), Sub: o.Sub, AuthKind: "bearer", Prefix: token[:12],
+		ID: randHex(16), Sub: o.Sub, AuthKind: "bearer",
 		Roles: o.Roles, Resources: o.Resources, Methods: o.Methods,
 		Sponsor: o.Sponsor, DelegatedBy: o.DelegatedBy, ParentCredID: o.ParentCredID,
 		DepthRemaining: o.DepthRemaining, MaxActiveChildren: o.MaxActiveChildren, MaxInvitesHour: o.MaxInvitesHour,
 		Status: "active", Label: cleanText(o.Label, 64), CreatedMS: now.UnixMilli(),
 	}
+	if proof == nil {
+		token = agentToken("agt_")
+		hash = tokenHash(token)
+		c.Prefix = token[:12]
+	} else {
+		c.AuthKind, c.KeyID, c.PublicJWK = "http-sig", proof.keyID, proof.jwk
+	}
 	if o.TTL > 0 {
 		c.ExpiresMS = now.Add(o.TTL).UnixMilli()
 	}
-	_, err := db.ExecContext(ctx, `INSERT INTO agent_credentials
-		(id, sub, auth_kind, prefix, secret_hash, roles, resources, methods, sponsor, delegated_by,
+	res, err := db.ExecContext(ctx, `INSERT INTO agent_credentials
+		(id, sub, auth_kind, prefix, secret_hash, key_id, public_jwk, roles, resources, methods, sponsor, delegated_by,
 		 parent_cred_id, depth_remaining, max_active_children, max_invites_hour, label, created_ms, expires_ms)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		c.ID, c.Sub, c.AuthKind, c.Prefix, tokenHash(token), stringArray(c.Roles), stringArray(c.Resources),
+		VALUES (?,?,?,?,nullif(?,''),nullif(?,''),nullif(?,''),?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key_id) DO NOTHING`,
+		c.ID, c.Sub, c.AuthKind, c.Prefix, hash, c.KeyID, c.PublicJWK, stringArray(c.Roles), stringArray(c.Resources),
 		stringArray(c.Methods), c.Sponsor, c.DelegatedBy, c.ParentCredID, c.DepthRemaining,
 		c.MaxActiveChildren, c.MaxInvitesHour, c.Label, c.CreatedMS, c.ExpiresMS)
 	if err != nil {
 		return "", nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", nil, ErrConflict
 	}
 	return token, c, nil
 }
 
 const credentialColumns = `id, sub, auth_kind, prefix, roles, resources, methods, sponsor, delegated_by,
 	parent_cred_id, depth_remaining, max_active_children, max_invites_hour, status, label,
-	created_ms, expires_ms, revoked_ms, last_used_ms`
+	created_ms, expires_ms, revoked_ms, last_used_ms, coalesce(key_id,''),coalesce(public_jwk,'')`
 
 func scanCredential(row interface{ Scan(...any) error }, extra ...any) (*Credential, error) {
 	var c Credential
 	var roles, resources, methods string
 	fields := []any{&c.ID, &c.Sub, &c.AuthKind, &c.Prefix, &roles, &resources, &methods, &c.Sponsor,
 		&c.DelegatedBy, &c.ParentCredID, &c.DepthRemaining, &c.MaxActiveChildren, &c.MaxInvitesHour,
-		&c.Status, &c.Label, &c.CreatedMS, &c.ExpiresMS, &c.RevokedMS, &c.LastUsedMS}
+		&c.Status, &c.Label, &c.CreatedMS, &c.ExpiresMS, &c.RevokedMS, &c.LastUsedMS, &c.KeyID, &c.PublicJWK}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return nil, err
 	}
@@ -288,10 +307,18 @@ func (u *Users) ResolveBearer(ctx context.Context, token string) (*Principal, er
 		c.Status != "active" || (c.ExpiresMS != 0 && c.ExpiresMS <= now) {
 		return nil, ErrInvalidCredentials
 	}
+	touchCredential(ctx, u.DB, c, now)
+	return agentPrincipal(c), nil
+}
+
+func touchCredential(ctx context.Context, db agentDB, c *Credential, now int64) {
 	if now-c.LastUsedMS > (5 * time.Minute).Milliseconds() {
 		// Best effort. Concurrent first reads must not overwrite a newer stamp.
-		u.DB.ExecContext(ctx, `UPDATE agent_credentials SET last_used_ms = ? WHERE id=? AND last_used_ms=?`, now, c.ID, c.LastUsedMS)
+		db.ExecContext(ctx, `UPDATE agent_credentials SET last_used_ms = ? WHERE id=? AND last_used_ms=?`, now, c.ID, c.LastUsedMS)
 	}
+}
+
+func agentPrincipal(c *Credential) *Principal {
 	pr := &Principal{Authenticated: true, Sub: c.Sub, Username: c.Sub, Roles: c.Roles,
 		AuthKind: c.AuthKind, CredentialID: c.ID, Sponsor: c.Sponsor, DelegatedBy: c.DelegatedBy}
 	// Composition, reactions and templated rules also read Claims directly.
@@ -299,7 +326,7 @@ func (u *Users) ResolveBearer(ctx context.Context, token string) (*Principal, er
 	if len(c.Roles)+len(c.Resources)+len(c.Methods) > 0 {
 		pr.Scope = &ScopeCeiling{Roles: c.Roles, Resources: c.Resources, Methods: c.Methods}
 	}
-	return pr, nil
+	return pr
 }
 
 // CredentialActive checks liveness without recording another use.
@@ -417,6 +444,7 @@ func (u *Users) PruneAgents(ctx context.Context) error {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
+			DELETE FROM agent_nonces WHERE expires_ms < (?1/1000)*1000;
 			DELETE FROM agent_knocks WHERE continuation_hash IS NULL AND (claimed_ms IS NOT NULL OR status IN ('denied','expired')) AND COALESCE(claimed_ms,decided_ms) <= ?2;
 			DELETE FROM agent_invites WHERE expires_ms <= ?1 OR uses_remaining <= 0;
 			DELETE FROM agent_issuance WHERE created_ms <= ?3;

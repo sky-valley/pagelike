@@ -133,6 +133,7 @@ func TestPruneAgents(t *testing.T) {
 		t.Fatal("expired credential active")
 	}
 	if _, err := u.DB.Exec(`
+		INSERT INTO agent_nonces VALUES ('key','expired',1),('key','fresh',9999999999999);
 		INSERT INTO agent_knocks(id,continuation_hash,created_ms,expires_ms) VALUES ('pending','test',0,1);
 		INSERT INTO agent_invites(id,secret_hash,created_ms,expires_ms,uses_remaining) VALUES
 		 ('expired','a',0,1,1),('spent','b',0,9999999999999,0),('fresh','c',0,9999999999999,1);`); err != nil {
@@ -143,6 +144,7 @@ func TestPruneAgents(t *testing.T) {
 	}
 	for _, q := range []string{
 		"SELECT count(*)=3 FROM agent_credentials",
+		"SELECT count(*)=1 AND min(nonce)='fresh' FROM agent_nonces",
 		"SELECT count(*)=1 AND min(id)='fresh' FROM agent_invites",
 		"SELECT status='expired' AND continuation_hash IS NULL FROM agent_knocks",
 	} {
@@ -190,10 +192,11 @@ func TestKnockApprovalDigest(t *testing.T) {
 		}
 	}
 	check(`{"knock_id":"abc","sub":"worker","auth_kind":"bearer","key_id":"","roles":[],"resources":[],"methods":[]}`)
+	k.AuthKind, k.KeyID = "http-sig", "key"
 	k.Grant.Roles = []string{"reader", "editor", "reader"}
 	k.Grant.Resources = []string{"/z", "/a&b", "/z"}
 	k.Grant.Methods = []string{"put", "Get", "GET"}
-	const canonical = `{"knock_id":"abc","sub":"worker","auth_kind":"bearer","key_id":"","roles":["editor","reader"],"resources":["/a&b","/z"],"methods":["GET","PUT"]}`
+	const canonical = `{"knock_id":"abc","sub":"worker","auth_kind":"http-sig","key_id":"key","roles":["editor","reader"],"resources":["/a&b","/z"],"methods":["GET","PUT"]}`
 	check(canonical)
 	if !slices.Equal(k.Grant.Methods, []string{"put", "Get", "GET"}) || k.Grant.Roles[0] != "reader" || k.Grant.Resources[0] != "/z" {
 		t.Fatal("digest mutated requested scope")
@@ -207,7 +210,7 @@ func TestKnockApprovalDigest(t *testing.T) {
 
 func TestKnockSanitizationAndClaim(t *testing.T) {
 	u, ctx := newUsers(t), t.Context()
-	a := Admission{Mode: "open"}
+	a := Admission{AllowBearerKnock: true, Mode: "open"}
 	in := KnockRequest{Sub: "runner", Label: "<b>\x1b[31mred\x1b[0m\u202e\x00  \n\t" + strings.Repeat("界", 100), Message: "\u2066\x1b[2J\u009b31m" + strings.Repeat("é", 300)}
 	out, err := u.CreateKnock(ctx, a, in)
 	if err != nil {
@@ -292,7 +295,7 @@ func raceAgent(t *testing.T, n, want int, other error, fn func() error) {
 
 func TestKnockCapacityAndDecisionRace(t *testing.T) {
 	u, ctx := newUsers(t), t.Context()
-	a := Admission{Mode: "open", MaxPending: 4}
+	a := Admission{AllowBearerKnock: true, Mode: "open", MaxPending: 4}
 	create := func() (*AdmissionResult, error) { return u.CreateKnock(ctx, a, KnockRequest{Sub: "worker"}) }
 	first, err := create()
 	if err != nil {
@@ -329,7 +332,7 @@ func TestZeroRoleRootDelegator(t *testing.T) {
 	u, ctx := newUsers(t), t.Context()
 	_, root := mint(t, u, CredentialOptions{Sub: "lead", DepthRemaining: 1, MaxActiveChildren: 2, MaxInvitesHour: 2})
 	by := Approver{Sub: root.Sub, CredentialID: root.ID, Delegator: true}
-	a := Admission{Mode: "open"}
+	a := Admission{AllowBearerKnock: true, Mode: "open"}
 	admin := CredentialOptions{Roles: []string{"admins"}}
 	if _, _, err := u.CreateInvite(ctx, a, by, admin, 1, 0); !errors.Is(err, ErrGrant) {
 		t.Fatalf("invite with invented role: got %v, want ErrGrant", err)
@@ -375,7 +378,7 @@ func TestDelegationLimits(t *testing.T) {
 	_, parent := mint(t, u, CredentialOptions{Sub: "coordinator", DepthRemaining: 2, Sponsor: "owner", MaxActiveChildren: 1, MaxInvitesHour: 2,
 		Roles: []string{"read"}, Methods: []string{"GET"}, Resources: []string{"/work/*"}, TTL: 2 * time.Hour})
 	by := Approver{Sub: parent.Sub, CredentialID: parent.ID, Delegator: true}
-	a := Admission{Mode: "invite-only", GlobCovers: func(p, c string) bool {
+	a := Admission{AllowBearerKnock: true, Mode: "invite-only", GlobCovers: func(p, c string) bool {
 		return strings.HasSuffix(p, "/*") && strings.HasPrefix(c, strings.TrimSuffix(p, "*"))
 	}}
 	g := CredentialOptions{Roles: []string{"read"}, Methods: []string{"GET"}, Resources: []string{"/work/a.html"}, TTL: time.Hour}
@@ -441,7 +444,7 @@ func TestRevokePendingDelegations(t *testing.T) {
 	u, ctx := newUsers(t), t.Context()
 	_, root := mint(t, u, CredentialOptions{Sub: "root"})
 	_, child := mint(t, u, CredentialOptions{ParentCredID: root.ID, Sub: "child", DepthRemaining: 1, MaxActiveChildren: 2, MaxInvitesHour: 2})
-	a := Admission{Mode: "open"}
+	a := Admission{AllowBearerKnock: true, Mode: "open"}
 	by := Approver{Sub: child.Sub, CredentialID: child.ID, Delegator: true}
 	_, inv, err := u.CreateInvite(ctx, a, by, CredentialOptions{}, 0, 0)
 	if err != nil {
@@ -470,7 +473,7 @@ func TestRevokePendingDelegations(t *testing.T) {
 
 func TestExpiredIssuerBlocksBothRedemptions(t *testing.T) {
 	ctx, u := t.Context(), newUsers(t)
-	a := Admission{Mode: "open"}
+	a := Admission{AllowBearerKnock: true, Mode: "open"}
 	_, parent := mint(t, u, CredentialOptions{Sub: "parent", DepthRemaining: 1, MaxActiveChildren: 2, MaxInvitesHour: 2})
 	by := Approver{Sub: parent.Sub, CredentialID: parent.ID, Delegator: true}
 	_, token, err := u.CreateInvite(ctx, a, by, CredentialOptions{}, 1, 0)

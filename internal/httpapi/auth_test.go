@@ -279,7 +279,7 @@ func TestPasswordLoginAndDenials(t *testing.T) {
 	r := b.do("PUT", "/doc.html", url.Values{})
 	if r.status != http.StatusUnauthorized || strings.Contains(r.body, "Log in") ||
 		r.header.Get("Content-Type") != "text/html; charset=utf-8" ||
-		r.header.Get("WWW-Authenticate") != `Bearer realm="t.localhost", resource_metadata="http://t.localhost/.well-known/oauth-protected-resource"` {
+		r.header.Get("WWW-Authenticate") != `Bearer realm="t.localhost", resource_metadata="http://t.localhost/.well-known/oauth-protected-resource", Signature realm="t.localhost", alg="ed25519"` {
 		t.Errorf("401 without provider: %d %q %s", r.status, r.header.Get("Content-Type"), r.body)
 	}
 

@@ -149,7 +149,7 @@ test.describe("A1 first app", () => {
     // R-PERM-55 keeps the refusal body and adds RFC 9728 discovery.
     const resource = new URL(origin("first-app-norules"));
     expect(r.headers.get("www-authenticate")).toBe(
-      `Bearer realm="${resource.host}", resource_metadata="${resource.origin}/.well-known/oauth-protected-resource"`
+      `Bearer realm="${resource.host}", resource_metadata="${resource.origin}/.well-known/oauth-protected-resource", Signature realm="${resource.host}", alg="ed25519"`
     );
     expect(r.text).toContain('itemtype="https://pagelove.org/1.0/Error"');
     expect(r.text).toContain('<dd itemprop="resource">/index.html</dd>');

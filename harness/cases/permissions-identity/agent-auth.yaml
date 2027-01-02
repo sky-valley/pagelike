@@ -4,7 +4,7 @@ cases:
     area: permissions-identity
     feature: public agent discovery
     evidence: documented
-    source: "RFC 9728 §§2, 3, 5 (2025-04); pagelike Phase 1 closed knock default"
+    source: "RFC 9728 §§2, 3, 5 (2025-04); docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
     confidence: high
     requires: []
     root: true
@@ -18,10 +18,10 @@ cases:
         expect:
           status: 401
           headers:
-            WWW-Authenticate: 'Bearer realm="${HOST}", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"'
+            WWW-Authenticate: 'Bearer realm="${HOST}", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource", Signature realm="${HOST}", alg="ed25519"'
             Link: '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"'
             Cache-Control: "private, no-store"
-            Vary: Authorization
+            Vary: "Authorization, Signature-Input"
       - name: read metadata outside document policy
         as: anonymous
         request: {method: GET, path: "/.well-known/oauth-protected-resource"}
@@ -29,7 +29,7 @@ cases:
           status: 200
           headers: {Content-Type: application/json, Vary: Host, Cache-Control: "private, no-store"}
           headers_absent: [Set-Cookie]
-          body_contains: ['"resource":"${ORIGIN}"', '"bearer_methods_supported":["header"]', '"methods":["bearer"]', '"knock_mode":"closed"']
+          body_contains: ['"resource":"${ORIGIN}"', '"bearer_methods_supported":["header"]', '"methods":["bearer","http-signature-ed25519"]', '"signature_tag":"pagelike-agent-auth"', '"knock_mode":"closed"']
           body_not_contains: [knock_endpoint, authorization_servers]
       - name: HEAD metadata
         as: anonymous
@@ -37,11 +37,11 @@ cases:
         expect: {status: 200, headers: {Vary: Host}, headers_absent: [Set-Cookie]}
 
   - id: authz.agent.disabled
-    title: Disabling bearer knocks closes discovery even in open mode
+    title: Ed25519-only sites still advertise open knocks
     area: permissions-identity
     feature: public agent discovery
-    evidence: inferred
-    source: "Phase 2 security review, discovery follows AgentAuthSettings.Admission in internal/site/site.go"
+    evidence: documented
+    source: "docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
     confidence: high
     requires: []
     live: false
@@ -52,11 +52,99 @@ cases:
         request: {method: GET, path: "${P}/private.html"}
         expect:
           status: 401
-          headers: {Link: '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"'}
-          body_not_contains: [agent-knock]
+          body_contains: [agent-knock]
       - as: anonymous
         request: {method: GET, path: "/.well-known/oauth-protected-resource"}
-        expect: {status: 200, body_contains: ['"knock_mode":"closed"'], body_not_contains: [knock_endpoint]}
+        expect: {status: 200, body_contains: ['"knock_mode":"open"', knock_endpoint]}
+      - as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json}, body: '{"sub":"runner"}'}
+        expect: {status: 403}
+
+  - id: authz.agent.signature
+    title: Signature headers commit even open reads to Ed25519 verification
+    area: permissions-identity
+    feature: public agent credentials
+    evidence: documented
+    source: "docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
+    confidence: high
+    requires: []
+    live: false
+    site:
+      settings: {default_get: allow}
+    steps:
+      - as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature: "sig=:AAAA:"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization, Signature-Input"}}
+      - as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Agent: "external"}}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+      - as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Input: 'sig=("@method");tag="web-bot-auth"'}}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+
+  - id: authz.agent.ed25519
+    title: Signed-only pairing, claim and stateless signed reads
+    area: permissions-identity
+    feature: agent knock
+    evidence: documented
+    source: "docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      worker: {ed25519: true}
+      operator: {sub: operator}
+    site:
+      settings: {default_get: deny, knock_mode: open, allow_bearer_knock: false}
+      files:
+        - path: "${P}/private.html"
+          body: '<html><body>Authenticated</body></html>'
+      rules:
+        - {actor: operator, resource: "/-pagelike/agent/*", method: "*", action: allow}
+        - {actor: runner, resource: "${P}/private.html", method: GET, action: allow}
+    steps:
+      - as: worker
+        request: {method: GET, path: "${P}/private.html"}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+      - as: worker
+        request:
+          method: POST
+          path: /-pagelike/agent/knock
+          headers: {Content-Type: application/json}
+          body: '{"sub":"runner","public_key":${worker.public_jwk},"roles":["reader"],"resources":["${P}/private.html"],"methods":["GET"]}'
+        expect:
+          status: 202
+          headers: {Retry-After: "5"}
+          body_contains: [AgentKnock, http-sig, user_code, public_jwk, key_id]
+          body_not_contains: [continuation_token, access_token]
+        capture:
+          digest: 'body|regex:approval_digest">(sha256:[0-9a-f]{64})<'
+          tag: header.ETag
+          poll: header.Location
+          knock: 'header.Location|regex:knock/([a-f0-9]+)'
+          pairing: 'body|regex:user_code">([A-Z2-9-]+)<'
+      - as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}","methods":["GET"]}'
+        expect: {status: 200, body_contains: [approved, http-sig, "${digest}"]}
+      - as: worker
+        request: {method: GET, path: "${poll}"}
+        expect: {status: 200, body_contains: [AgentCredential, public_jwk, key_id], body_not_contains: [access_token, secret_hash]}
+      - as: worker
+        request: {method: GET, path: "${P}/private.html?x=1"}
+        expect:
+          status: 200
+          headers: {Cache-Control: "private, no-store"}
+          header_matches: {Vary: "Signature-Input"}
+          headers_absent: [Set-Cookie]
+          body_contains: [Authenticated]
+      - as: worker
+        plane: dav
+        request: {method: GET, path: "${P}/private.html"}
+        expect: {status: 401}
 
   - id: authz.agent.bearer
     title: L1 bearer authority intersects rules and cannot cross planes
@@ -116,7 +204,7 @@ cases:
       - name: invalid agent overrides signed-in cookie on open resource
         as: visitor1
         request: {method: GET, path: "${P}/open.html", headers: {Authorization: "Bearer agt_invalid"}}
-        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: Authorization, Cache-Control: "private, no-store"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization, Signature-Input", Cache-Control: "private, no-store"}}
       - name: authoring key has no public role
         as: author
         plane: public
@@ -302,7 +390,7 @@ cases:
         request: {method: GET, path: "/-pagelike/agent/credentials", headers: {Accept: application/ld+json}}
         expect:
           status: 401
-          headers: {Vary: "Authorization, Accept", Content-Type: application/ld+json}
+          headers: {Vary: "Authorization, Signature-Input, Accept", Content-Type: application/ld+json}
           body_contains: ['"error_description":"invalid or missing credentials"']
       - as: worker
         request: {method: GET, path: "/-pagelike/agent/knocks"}

@@ -942,8 +942,9 @@ finalize(result, method, isSSE):
 ### R-PERM-55 — The 401 document
 - **pagelike divergence (keep-standard, decision 0005).** RFC 9110 §15.5.2
   requires a challenge. Public authorization refusals include a Bearer
-  challenge with `resource_metadata` (RFC 9728 §5.1), a link to
-  `/.well-known/oauth-protected-resource`, `Vary: Authorization` and
+  challenge with `resource_metadata` (RFC 9728 §5.1), an Ed25519 Signature
+  challenge, a link to `/.well-known/oauth-protected-resource`,
+  `Vary: Authorization, Signature-Input` and
   `Cache-Control: private, no-store`. The observed PageLove response below
   remains covered by `authz.error.401-no-www-authenticate.live`.
 - **Behavior:** Status `401`, `Content-Type: text/html; charset=utf-8`, no
@@ -1172,7 +1173,7 @@ finalize(result, method, isSSE):
 - **Source:** D-SES; D-REQ; KANBAN:155-158.
 
 ### R-PERM-71 — API keys and `Authorization` headers are not end-user identity
-- **pagelike extension.** A valid per-site `agt_` bearer authenticates an
+- **pagelike extension.** A valid per-site `agt_` bearer or pinned Ed25519 key authenticates an
   agent on the public plane. Explicit authorization suppresses cookie
   fallback. The server removes `pk_`, `agt_`, `kct_` and `inv_` bearer headers
   before composition or reactions. Other application-defined headers retain
@@ -1545,8 +1546,8 @@ The default mode is `closed`. Set `pagelike agent config --site NAME
 --knock-mode open` to accept requests or choose `invite-only` to require
 an invite. Both modes add the `agent-knock` link to 401 denials and
 `knock_endpoint` to the protected resource metadata. The flag
-`--allow-bearer-knock=false` disables bearer admission, reports `closed`
-and omits both links. The default pending limit is 64. Knocks expire
+`--allow-bearer-knock=false` restricts admission to Ed25519 keys while
+keeping discovery available. The default pending limit is 64. Knocks expire
 after 15 minutes by default.
 
 All paths below are relative to `/-pagelike/agent/`. Send JSON arrays for
@@ -1554,7 +1555,7 @@ roles, resources and methods or a URL-encoded form with comma-separated
 lists. Request bodies are limited to 4 KiB. Responses default to HTML
 Microdata and also support `application/json` and `application/ld+json`.
 JSON errors include `error` and a safe `error_description`. Agent 401
-responses vary on `Authorization, Accept`.
+responses vary on `Authorization, Signature-Input, Accept`.
 
 For bearer admission use the following steps.
 
@@ -1614,8 +1615,45 @@ tree or an ordinary credential's own record. Use `?self=1` for only the
 caller's credential. DELETE `credentials/ID` revokes a visible credential
 and defaults to cascading for delegators unless `?cascade=false` is given.
 
-The server keeps credentials, knocks, invites and issuance timestamps
-in private site tables outside the document index and portable
+The server keeps credentials, knocks, invites, issuance timestamps and
+nonces in private site tables outside the document index and portable
 exports. Imports reset admission to `closed`. Only the token hashes and
 short credential or invite prefixes persist. The bearer grant intersects
 document authorization on every request.
+
+### Ed25519 proof of possession (Path A)
+
+R-PERM-L2 (documented, pagelike extension, 2027-01-02). Discovery adds
+`http-signature-ed25519` and the tag `pagelike-agent-auth`. The same scope
+and revocation rules apply as for bearer credentials. A signature header
+selects this method exclusively, even on an open resource. L2b directory
+lookup via `Signature-Agent` is deferred. External keys and tags are rejected.
+
+Use `pagelike agent keygen --out agent.pem` and keep the private file local.
+POST a signed knock including `public_key` as an Ed25519 public JWK or
+`ed25519:<unpadded base64url>`. The key ID is the RFC 7638 SHA-256 thumbprint
+of the compact JSON object in crv, kty, x order. An invite redeems directly
+(201). Otherwise share the pairing code as above and sign each poll with
+the same key. Approved polls return credential metadata idempotently (200).
+Neither path issues a bearer or continuation token. Duplicate registered
+keys return 409. Only public key material is stored.
+
+`pagelike agent sign --key agent.pem --method POST --url URL --body-file F`
+prints headers for the exact bytes of F. Use `--header 'Range: selector=#items'`
+and `--sign-header range` to bind a selector. The RFC 9421 subset uses
+one label, `alg="ed25519"`, the discovery tag, `keyid`, `created`, `expires` and a
+fresh 16–128 character unreserved nonce. Cover uppercase `@method` and
+`@target-uri` or all of `@authority`, `@path` and `@query`. Use lowercase
+authority without the default port, escaped path and raw query prefixed
+by `?` (even when empty for `@query`). Build `@target-uri` from scheme,
+authority, escaped path (default `/`) and only a nonempty query, even for
+an absolute-form request. Preserve the component list and
+parameters verbatim. Cover RFC 9530 `content-digest` (sha-256, padded
+standard base64) for any body, transfer encoding or supplied digest.
+For a signed knock this binds the exact request bytes including `public_key`,
+`sub` or `requested_sub`, roles, resources and methods. Changed bytes
+fail with 401 before insertion.
+Signatures last at most 60 seconds with 15 seconds of clock skew.
+Each site retains at most 1024 live nonces per key through that window.
+See local cases `authz.agent.discovery`, `authz.agent.disabled`,
+`authz.agent.signature` and `authz.agent.ed25519`.

@@ -59,6 +59,9 @@ func (p *Public) authEndpoint(w http.ResponseWriter, r *http.Request, rc *reqCtx
 // cookie clients receive a new session on first contact (R-PERM-64/65).
 func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (*identity.Principal, error) {
 	s := rc.site
+	if signedRequest(r.Header) {
+		return p.signedPrincipal(w, r, rc)
+	}
 	values := r.Header.Values("Authorization")
 	if len(values) > 1 {
 		return nil, identity.ErrInvalidCredentials
@@ -130,7 +133,7 @@ func effectiveKnockMode(s *site.Site) string {
 func (p *Public) challenge(h http.Header, r *http.Request, s *site.Site) {
 	// An application trigger may already have issued its own challenge.
 	if h.Get("WWW-Authenticate") == "" {
-		h.Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q, resource_metadata=%q`, r.Host, p.origin(r)+metadataPath))
+		h.Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q, resource_metadata=%q, Signature realm=%q, alg="ed25519"`, r.Host, p.origin(r)+metadataPath, r.Host))
 	}
 	link := `<` + metadataPath + `>; rel="oauth-protected-resource"`
 	if effectiveKnockMode(s) != "closed" {
@@ -138,7 +141,7 @@ func (p *Public) challenge(h http.Header, r *http.Request, s *site.Site) {
 	}
 	h.Set("Link", link)
 	h.Set("Cache-Control", privateNoStore)
-	h.Set("Vary", "Authorization")
+	h.Set("Vary", "Authorization, Signature-Input")
 }
 
 // protectedResource serves RFC 9728 metadata outside document authorization.
@@ -154,7 +157,7 @@ func (p *Public) protectedResource(w http.ResponseWriter, r *http.Request, rc *r
 	set := rc.site.Settings()
 	mode := effectiveKnockMode(rc.site)
 	origin := p.origin(r)
-	agent := map[string]any{"methods": []string{"bearer"}, "knock_mode": mode}
+	agent := map[string]any{"methods": []string{"bearer", "http-signature-ed25519"}, "signature_tag": identity.SignatureTag, "knock_mode": mode}
 	if mode != "closed" {
 		agent["knock_endpoint"] = origin + knockPath
 	}
