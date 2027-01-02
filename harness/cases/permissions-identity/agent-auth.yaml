@@ -418,3 +418,58 @@ cases:
           headers: {Content-Type: application/x-www-form-urlencoded}
           body: "sub=sibling&invite=${invite}"
         expect: {status: 403}
+
+  - id: authz.agent.invite-inherit
+    title: Delegated invites inherit omitted scope fields and explain invalid fields
+    area: permissions-identity
+    feature: delegated invites
+    evidence: inferred
+    source: "Phase 2 delegation UX: omitted fields inherit caller ceiling; invalid invite payloads list accepted JSON keys"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      lead:
+        roles: [readers]
+        bearer: {methods: [GET, PUT], resources: ["${P}/work/*"], max_depth: 1, max_active_children: 1, max_invites_hour: 2}
+    site:
+      settings: {default_get: deny, knock_mode: invite-only}
+      files:
+        - {path: "${P}/work/a.html", body: "<html><body>work item</body></html>"}
+        - {path: "${P}/other.html", body: "<html><body>other</body></html>"}
+      rules:
+        - {actor: readers, resource: "${P}/work/*", method: [GET, PUT], action: allow}
+        - {actor: readers, resource: "${P}/other.html", method: GET, action: allow}
+    steps:
+      - as: lead
+        request:
+          method: POST
+          path: /-pagelike/agent/invites
+          headers: {Content-Type: application/json, Accept: application/json}
+          body: '{"max_uses":1}'
+        expect:
+          status: 400
+          body_contains: ['"error":"InvalidGrant"', '"error_description":"invalid invite request; accepted fields:', sub, roles, resources, methods, ttl, uses, max_depth, label]
+          body_not_contains: [inv_]
+      - as: lead
+        request:
+          method: POST
+          path: /-pagelike/agent/invites
+          headers: {Content-Type: application/json, Accept: application/json}
+          body: '{}'
+        expect: {status: 201, body_contains: [inv_, '"roles":["readers"]', '"methods":["GET","PUT"]']}
+        capture: {invite: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request:
+          method: POST
+          path: /-pagelike/agent/knock
+          headers: {Content-Type: application/json, Accept: application/json}
+          body: '{"sub":"worker-inh","invite":"${invite}"}'
+        expect: {status: 201, body_contains: [agt_, '"roles":["readers"]']}
+        capture: {access: 'body|regex:(agt_[A-Za-z0-9_-]+)'}
+      - as: anonymous
+        request: {method: GET, path: "${P}/work/a.html", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 200, body_contains: [work item]}
+      - as: anonymous
+        request: {method: GET, path: "${P}/other.html", headers: {Authorization: "Bearer ${access}"}}
+        expect: {status: 403}

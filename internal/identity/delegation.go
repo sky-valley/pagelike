@@ -70,7 +70,9 @@ func activeIssuer(ctx context.Context, tx *sql.Tx, id string, now time.Time) (*C
 
 // constrain is used both before issuing a grant and again at redemption.
 // Re-read the parent and count children on the same writer as the insert.
-func (a Admission) constrain(ctx context.Context, tx *sql.Tx, now time.Time, by Approver, g *CredentialOptions, redeeming bool) error {
+// When inherit is true (invite creation), nil Roles/Resources/Methods inherit
+// the delegator's own ceiling instead of widening or dropping access.
+func (a Admission) constrain(ctx context.Context, tx *sql.Tx, now time.Time, by Approver, g *CredentialOptions, redeeming, inherit bool) error {
 	if g.TTL < 0 || g.DepthRemaining < 0 || g.MaxActiveChildren < 0 || g.MaxInvitesHour < 0 {
 		return ErrGrant
 	}
@@ -110,6 +112,17 @@ func (a Admission) constrain(ctx context.Context, tx *sql.Tx, now time.Time, by 
 	}
 	if parent == nil || parent.DepthRemaining <= 0 || g.DepthRemaining > parent.DepthRemaining-1 {
 		return ErrGrant
+	}
+	if inherit {
+		if g.Roles == nil {
+			g.Roles = slices.Clone(parent.Roles)
+		}
+		if g.Resources == nil {
+			g.Resources = slices.Clone(parent.Resources)
+		}
+		if g.Methods == nil {
+			g.Methods = slices.Clone(parent.Methods)
+		}
 	}
 	// An empty role set grants no roles, even for a root delegator.
 	if len(parent.Roles) == 0 && len(g.Roles) > 0 {
@@ -229,7 +242,7 @@ func (u *Users) CreateInvite(ctx context.Context, a Admission, by Approver, g Cr
 	token := agentToken("inv_")
 	v := &Invite{ID: randHex(16), IssuerID: by.CredentialID, Prefix: token[:12], UsesRemaining: uses}
 	err := u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
-		if err := a.constrain(ctx, tx, now, by, &g, false); err != nil {
+		if err := a.constrain(ctx, tx, now, by, &g, false, true); err != nil {
 			return err
 		}
 		if g.ParentCredID != "" {
@@ -306,7 +319,7 @@ func redeemInvite(ctx context.Context, tx *sql.Tx, now time.Time, a Admission, i
 	if by.Delegator {
 		by.CredentialID = g.ParentCredID
 	}
-	if err := a.constrain(ctx, tx, now, by, &g, true); err != nil {
+	if err := a.constrain(ctx, tx, now, by, &g, true, false); err != nil {
 		return nil, err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE agent_invites SET uses_remaining=uses_remaining-1 WHERE id=? AND uses_remaining>0`, v.ID)

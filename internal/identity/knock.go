@@ -211,7 +211,7 @@ func (u *Users) ApproveKnock(ctx context.Context, id string, expectedVersion int
 		if !a.subset(requested.Roles, requested.Resources, requested.Methods, grant) {
 			return ErrGrant
 		}
-		if err := a.constrain(ctx, tx, now, by, &grant, false); err != nil {
+		if err := a.constrain(ctx, tx, now, by, &grant, false, false); err != nil {
 			return err
 		}
 		k.Status, k.Grant, k.IssuerID = "approved", grant, by.CredentialID
