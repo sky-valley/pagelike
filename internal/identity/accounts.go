@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -24,6 +25,7 @@ type Users struct {
 
 	schemaOnce sync.Once
 	schemaErr  error
+	agents     atomic.Bool // this site has agent tables (agent.go)
 }
 
 const identitySchema = `
@@ -48,7 +50,7 @@ CREATE INDEX IF NOT EXISTS sessions_sub ON sessions(sub);
 
 func (u *Users) schema() error {
 	u.schemaOnce.Do(func() {
-		_, u.schemaErr = u.DB.Exec(identitySchema + agentSchema)
+		_, u.schemaErr = u.DB.Exec(identitySchema)
 	})
 	return u.schemaErr
 }

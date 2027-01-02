@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -298,8 +299,10 @@ func (s *RequestSignature) VerifyKey(raw string) error {
 // VerifyPinned rejects unknown and inactive keys before reading any body.
 func (u *Users) VerifyPinned(ctx context.Context, s *RequestSignature, knockID string) error {
 	s.verified = nil
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil {
 		return err
+	} else if !ok {
+		return ErrInvalidCredentials
 	}
 	var jwk, id string
 	var err error
@@ -371,6 +374,9 @@ func (u *Users) ResolveSignature(ctx context.Context, p *SignatureProof) (*Princ
 		touchCredential(ctx, tx, c, now.UnixMilli())
 		return nil
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrInvalidCredentials
+	}
 	if err != nil {
 		return nil, err
 	}

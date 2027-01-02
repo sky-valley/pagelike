@@ -175,6 +175,8 @@ func (p *Public) agentError(w http.ResponseWriter, r *http.Request, rc *reqCtx, 
 		e = errdoc.New(409, "Conflict", "approval_digest missing or does not match the current pending knock; refetch /-pagelike/agent/knocks and retry")
 	case errors.Is(err, identity.ErrConflict):
 		e = errdoc.New(409, "Conflict", "signing key is already registered")
+	case errors.Is(err, identity.ErrSubTaken):
+		e = errdoc.New(409, "Conflict", "that sub is an existing account's name, and its holder would be that person to every rule that names them; send another sub, or as an operator send this sub yourself to allow it")
 	case errors.Is(err, identity.ErrGone):
 		e = errdoc.New(410, "Gone", "knock has expired or was already claimed")
 	case errors.Is(err, identity.ErrVersion):
@@ -240,7 +242,7 @@ func (p *Public) agentRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 		}
 		items := make([]agentItem, 0, len(ks))
 		for i := range ks {
-			items = append(items, knockItem(&ks[i]))
+			items = append(items, reviewItem(&ks[i]))
 		}
 		writeAgent(w, r, 200, "AgentKnock", true, items...)
 	case len(route) == 3 && route[0] == "knocks" && r.Method == "POST" && (operator || explicit && by.Delegator && route[2] == "approve"):
@@ -379,7 +381,7 @@ func decideAgentKnock(w http.ResponseWriter, r *http.Request, rc *reqCtx, route 
 		return sql.ErrNoRows
 	}
 	w.Header().Set("ETag", knockTag(k))
-	writeAgent(w, r, 200, "AgentKnock", false, knockItem(k))
+	writeAgent(w, r, 200, "AgentKnock", false, reviewItem(k))
 	return nil
 }
 
@@ -505,6 +507,16 @@ func knockItem(k *identity.Knock) agentItem {
 	if k.CredentialID != "" {
 		v["credential_id"] = k.CredentialID
 	}
+	return v
+}
+
+// reviewItem is a knock as its reviewer reads it, with what they must not
+// miss: empty lists ask for no limit, and an account's name asks to be that
+// person. The requester's own view (knockItem) says neither, so a knock
+// cannot be used to ask which names are accounts.
+func reviewItem(k *identity.Knock) agentItem {
+	v := knockItem(k)
+	v["unrestricted"], v["sub_is_account"] = k.Grant.Unrestricted(), k.AccountName
 	return v
 }
 

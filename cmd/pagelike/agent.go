@@ -206,8 +206,17 @@ func cmdAgent(args []string, stdout, stderr io.Writer) error {
 		}
 		for _, k := range knocks {
 			g := k.Grant
-			fmt.Fprintf(stdout, "%s\t%s\tsub=%s\tauth_kind=%s\tkey_id=%s\tdigest=%s\texpires=%s\tuntrusted label=%q purpose=%q roles=%q resources=%q methods=%q\n", k.ID, k.Status, g.Sub, k.AuthKind, k.KeyID, k.ApprovalDigest(),
+			fmt.Fprintf(stdout, "%s\t%s\tsub=%s\tsub_is_account=%t\tunrestricted=%t\tauth_kind=%s\tkey_id=%s\tdigest=%s\texpires=%s\tuntrusted label=%q purpose=%q roles=%q resources=%q methods=%q\n", k.ID, k.Status, g.Sub, k.AccountName, g.Unrestricted(), k.AuthKind, k.KeyID, k.ApprovalDigest(),
 				time.UnixMilli(k.ExpiresMS).UTC().Format(time.RFC3339), g.Label, k.Message, g.Roles, g.Resources, g.Methods)
+			if k.Status != "pending" {
+				continue
+			}
+			if k.AccountName {
+				fmt.Fprintf(stderr, "warning: %s asks for the name of an existing account, %s. Its holder would be that person to every rule that names them. Approve it under another --sub, or say --sub %s yourself to allow it.\n", k.ID, g.Sub, g.Sub)
+			}
+			if g.Unrestricted() {
+				fmt.Fprintf(stderr, "warning: %s asks for no limit: everything this site's rules give its name. Narrow it with --roles, --resources or --methods.\n", k.ID)
+			}
 		}
 		return nil
 	}
@@ -249,6 +258,9 @@ func cmdAgent(args []string, stdout, stderr io.Writer) error {
 	}
 	policy.GlobCovers = authz.GlobCovers
 	_, err = st.Users.ApproveKnock(ctx, k.ID, k.Version, code, digest, by, policy, grant)
+	if errors.Is(err, identity.ErrSubTaken) {
+		return fmt.Errorf("%s is an existing account's name on this site, and the requester would be that person to every rule that names them; approve under another --sub, or pass --sub %s yourself to allow it", k.Grant.Sub, k.Grant.Sub)
+	}
 	if err == nil && k.KeyID != "" {
 		fmt.Fprintf(stdout, "approved %s auth_kind=%s key_id=%s\n", k.ID, k.AuthKind, k.KeyID)
 	}

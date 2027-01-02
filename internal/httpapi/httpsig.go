@@ -15,8 +15,26 @@ import (
 	"github.com/sky-valley/pagelike/internal/identity"
 )
 
-func signedRequest(h http.Header) bool {
-	return h.Values("Signature") != nil || h.Values("Signature-Input") != nil || h.Values("Signature-Agent") != nil
+// signedRequest reports whether a request claims to be an agent of this
+// site's: its Signature-Input names pagelike's own tag. Only that commits a
+// request to verification, which then refuses anything short of a valid
+// signature by a pinned key. Any other signature is not for pagelike to
+// judge. Web Bot Auth visitors sign ordinary reads with tag "web-bot-auth"
+// and a Signature-Agent, and an origin that does not verify them leaves the
+// request as it would be unsigned (draft-ietf-webbotauth-httpsig-protocol-01
+// §5.4, appendix C.10): such a visitor is whoever its cookie says, or
+// nobody, and its headers reach the site's own code unchanged. A managed
+// host has no agents, so nothing there is signed for pagelike.
+func (p *Public) signedRequest(h http.Header) bool {
+	if p.ResolvePrincipal != nil {
+		return false
+	}
+	for _, v := range h.Values("Signature-Input") {
+		if strings.Contains(v, `tag="`+identity.SignatureTag+`"`) {
+			return true
+		}
+	}
+	return false
 }
 
 // Self-registration is the only request whose verification key is in the

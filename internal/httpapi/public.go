@@ -61,6 +61,10 @@ type reqCtx struct {
 	continuation string
 	proof        *identity.SignatureProof
 	signedInput  *agentInput
+	// stateless: the request showed an agent credential, valid or not, so
+	// its answer sets no cookie and is nobody else's to keep.
+	stateless bool
+	agents    *bool // agentSignIn's answer, once asked
 }
 
 // Methods pagelike implements on the public plane (sent in Allow on 405).
@@ -83,13 +87,9 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	}
 	// Apply these at commit time, after processors, blob caching, 304
 	// handling and error rendering have finished replacing headers.
-	signed := signedRequest(r.Header)
-	stateless := signed || len(r.Header.Values("Authorization")) != 0 && p.ResolvePrincipal == nil
+	signed := p.signedRequest(r.Header)
 	out.beforeWrite = func(status int) {
-		if stateless {
-			w.Header().Del("Set-Cookie")
-		}
-		if signed || rc.principal != nil && rc.principal.AuthKind == "bearer" {
+		if rc.stateless || signed || rc.principal != nil && rc.principal.AuthKind == "bearer" {
 			w.Header().Set("Cache-Control", privateNoStore)
 			w.Header().Del("Set-Cookie")
 		}
@@ -100,12 +100,12 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 			h.Set("Vary", "Authorization, Accept")
 		}
-		if status == http.StatusUnauthorized {
+		if status == http.StatusUnauthorized && p.agentSignIn(r, rc) {
 			p.challenge(w.Header(), r, s)
 			if strings.HasPrefix(r.URL.Path, agentPath) {
 				w.Header().Set("Vary", "Authorization, Signature-Input, Accept")
 			}
-		} else if signed {
+		} else if signed && status != http.StatusUnauthorized {
 			h := w.Header()
 			vary := strings.Join(h.Values("Vary"), ", ")
 			if vary != "" {
@@ -152,7 +152,7 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 		p.fail(w, r, rc, err)
 		return
 	}
-	if r.URL.Path == metadataPath {
+	if r.URL.Path == metadataPath && p.agentSignIn(r, rc) {
 		p.protectedResource(w, r, rc)
 		return
 	}

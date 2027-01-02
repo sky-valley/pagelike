@@ -59,45 +59,46 @@ func (p *Public) authEndpoint(w http.ResponseWriter, r *http.Request, rc *reqCtx
 // cookie clients receive a new session on first contact (R-PERM-64/65).
 func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (*identity.Principal, error) {
 	s := rc.site
-	if signedRequest(r.Header) {
+	if p.signedRequest(r.Header) {
+		rc.stateless = true
 		return p.signedPrincipal(w, r, rc)
 	}
+	// Only a bearer of pagelike's own making is an agent's, and it is never
+	// mixed with a session: it is taken off the request, and a wrong one is
+	// refused. Every other Authorization header is the application's, as it
+	// was (R-PERM-71): it neither makes nor unmakes an identity, and
+	// triggers still see it.
 	values := r.Header.Values("Authorization")
-	if len(values) > 1 {
-		return nil, identity.ErrInvalidCredentials
-	}
-	if len(values) == 1 {
-		fields := strings.Fields(values[0])
-		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") {
-			token := fields[1]
-			// Application-defined bearer headers remain available to triggers.
-			if strings.HasPrefix(token, "agt_") || strings.HasPrefix(token, "pk_") ||
-				strings.HasPrefix(token, "kct_") || strings.HasPrefix(token, "inv_") {
-				r.Header = r.Header.Clone()
-				r.Header.Del("Authorization")
-				if len(fields) != 2 {
-					return nil, identity.ErrInvalidCredentials
-				}
-				if strings.HasPrefix(token, "kct_") && strings.HasPrefix(r.URL.Path, knockPath+"/") {
-					rc.continuation = token
-				}
-				if strings.HasPrefix(token, "agt_") && p.ResolvePrincipal == nil {
-					return s.Users.ResolveBearer(r.Context(), token)
-				}
-				return identity.Anonymous(""), nil
-			}
+	for _, value := range values {
+		fields := strings.Fields(value)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "Bearer") {
+			continue
 		}
+		token := fields[1]
+		if !strings.HasPrefix(token, "agt_") && !strings.HasPrefix(token, "kct_") && !strings.HasPrefix(token, "inv_") {
+			continue
+		}
+		rc.stateless = true
+		r.Header = r.Header.Clone()
+		r.Header.Del("Authorization")
+		if len(values) != 1 || len(fields) != 2 {
+			return nil, identity.ErrInvalidCredentials
+		}
+		if strings.HasPrefix(token, "kct_") && strings.HasPrefix(r.URL.Path, knockPath+"/") {
+			rc.continuation = token
+		}
+		if strings.HasPrefix(token, "agt_") && p.ResolvePrincipal == nil {
+			return s.Users.ResolveBearer(r.Context(), token)
+		}
+		return identity.Anonymous(""), nil
 	}
 	if p.ResolvePrincipal != nil {
 		return p.ResolvePrincipal(w, r, s), nil
 	}
-	if len(values) != 0 {
-		return identity.Anonymous(""), nil
-	}
 	if pr := p.devPrincipal(r, s); pr != nil {
 		return pr, nil
 	}
-	if r.URL.Path == metadataPath {
+	if r.URL.Path == metadataPath && p.agentSignIn(r, rc) {
 		return identity.Anonymous(""), nil
 	}
 	pol := p.cookiePolicy(r, s)
@@ -127,6 +128,19 @@ func effectiveKnockMode(s *site.Site) string {
 		return "closed"
 	}
 	return a.Mode
+}
+
+// agentSignIn reports whether this site has agent sign-in to speak of: it is
+// not a managed host, whose people come from its platform, and it either
+// lets agents knock or holds an agent credential. A site without it refuses
+// and answers as it did before there was any: no challenge on a 401
+// (R-PERM-55, live 2026-09-28) and no discovery document.
+func (p *Public) agentSignIn(r *http.Request, rc *reqCtx) bool {
+	if rc.agents == nil {
+		on := p.ResolvePrincipal == nil && (effectiveKnockMode(rc.site) != "closed" || rc.site.Users.AgentsInUse(r.Context()))
+		rc.agents = &on
+	}
+	return *rc.agents
 }
 
 // RFC 9728 §5.1. Keep the PageLove denial document intact.

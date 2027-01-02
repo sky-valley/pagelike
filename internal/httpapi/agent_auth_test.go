@@ -104,7 +104,7 @@ func TestAgentBoundaries(t *testing.T) {
 	if _, err := p.s.Store.DB().Exec("UPDATE agent_credentials SET expires_ms=1 WHERE id=?", eid); err != nil {
 		t.Fatal(err)
 	}
-	for _, header := range []string{auth, expired, "Bearer agt_invalid", "Bearer " + p.key, "Basic dGVzdA==", ""} {
+	for _, header := range []string{auth, expired, "Bearer agt_invalid"} {
 		h["Authorization"] = header
 		r := p.do("GET", "t.localhost", "/doc.html", "", h)
 		privateResponse(t, r, 401)
@@ -112,18 +112,81 @@ func TestAgentBoundaries(t *testing.T) {
 			t.Fatal("missing denial document or Vary")
 		}
 		r = p.do("GET", "t.localhost", "/open.html", "", h)
-		if strings.Contains(header, "agt_") {
-			privateResponse(t, r, 401)
-		} else if r.StatusCode != 200 || len(r.Cookies()) != 0 {
-			t.Error("non-agent authorization should be anonymous on open path")
-		}
+		privateResponse(t, r, 401)
 		r.Body.Close()
+	}
+	// An Authorization header that is not an agent's is the application's,
+	// as before agents (R-PERM-71): the person signed in stays signed in.
+	for _, header := range []string{"Bearer " + p.key, "Bearer the-apps-own-token", "Basic dGVzdA==", ""} {
+		h["Authorization"] = header
+		for path, want := range map[string]string{"/doc.html": "Members only", "/open.html": "Open"} {
+			r := p.do("GET", "t.localhost", path, "", h)
+			if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, want) || r.Header.Get("Cache-Control") == "private, no-store" {
+				t.Errorf("a signed-in person sending Authorization %q to %s: %d, Cache-Control %q", header, path, r.StatusCode, r.Header.Get("Cache-Control"))
+			}
+		}
+	}
+}
+
+// A site nobody gave agent sign-in answers as it did before there was any:
+// a refusal carries no challenge (R-PERM-55, live 2026-09-28), the discovery
+// address is an ordinary path, and a wrong agent token is refused without
+// being told where to knock.
+func TestASiteWithoutAgentSignInSaysNothingOfIt(t *testing.T) {
+	const meta = "/.well-known/oauth-protected-resource"
+	p := agentPlane(t)
+	quiet := func(r *http.Response) {
+		t.Helper()
+		body := readAll(r)
+		for k, v := range r.Header {
+			if strings.EqualFold(k, "WWW-Authenticate") || k == "Link" || k == "Vary" {
+				t.Errorf("%s %s on a site without agent sign-in carries %s: %q", r.Request.Method, r.Request.URL.Path, k, v)
+			}
+		}
+		if r.StatusCode != 401 || strings.Contains(body, "agent-knock") || strings.Contains(body, "pagelike_agent_auth") {
+			t.Errorf("%s %s on a site without agent sign-in: %d %s", r.Request.Method, r.Request.URL.Path, r.StatusCode, body)
+		}
+	}
+	r := p.do("GET", "t.localhost", "/doc.html", "", nil)
+	if r.Header.Get("Cache-Control") != "" || len(r.Cookies()) != 1 {
+		t.Errorf("a refusal: Cache-Control %q, %d cookies; want none and the visitor's session", r.Header.Get("Cache-Control"), len(r.Cookies()))
+	}
+	quiet(r)
+	quiet(p.do("GET", "t.localhost", meta, "", nil))
+	r = p.do("GET", "t.localhost", "/open.html", "", map[string]string{"Authorization": "Bearer agt_invalid"})
+	privateResponse(t, r, 401)
+	quiet(r)
+	r = p.do("GET", "t.localhost", controlPath+"credentials", "", map[string]string{"Accept": "application/json"})
+	privateResponse(t, r, 401)
+	r.Body.Close()
+	if r.Header.Get("Vary") != "Authorization, Accept" || r.Header.Get("Link") != "" {
+		t.Errorf("the agent API's refusal on a site without agent sign-in: Vary %q Link %q", r.Header.Get("Vary"), r.Header.Get("Link"))
+	}
+	var n int
+	if err := p.s.Store.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name LIKE 'agent_%'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("those requests left %d agent tables and indexes (%v)", n, err)
+	}
+	// A page of the site's own at that address is the site's.
+	p.author(meta, "<html><body>the site's own page</body></html>")
+	if err := p.s.Users.Upsert(t.Context(), identity.User{Sub: "member"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	member, err := p.s.Users.Login(t.Context(), "", &identity.Identity{Sub: "member"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = p.do("GET", "t.localhost", meta, "", map[string]string{"Cookie": identity.CookieSecure + "=" + member})
+	if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, "the site's own page") {
+		t.Errorf("the site's own page at the discovery address: %d %s", r.StatusCode, body)
 	}
 }
 
 func TestAgentDiscovery(t *testing.T) {
 	const meta = "/.well-known/oauth-protected-resource"
 	p := agentPlane(t)
+	// One credential is enough for a site to have agent sign-in to advertise.
+	p.agent(identity.CredentialOptions{Sub: "worker"})
+
 	p.srv.Config.Handler.(*server.Server).Public.TrustProxy = true
 	h := map[string]string{"X-Forwarded-Proto": "https"}
 	r := p.do("GET", "t.localhost:8443", "/doc.html", "", h)
@@ -393,7 +456,7 @@ func TestAgentPairing(t *testing.T) {
 	if after, err := p.s.Store.Generation(t.Context()); err != nil || after != gen {
 		t.Fatal("knock changed site generation")
 	}
-	for _, secret := range []string{token, "inv_example", p.key} {
+	for _, secret := range []string{token, "inv_example"} {
 		r := p.do("GET", "t.localhost", "/open.html", "", map[string]string{"Authorization": "Bearer\t " + secret})
 		if body := readAll(r); !strings.Contains(body, "count=0|") || strings.Contains(body, secret) {
 			t.Fatalf("binding or header exposure for %s", secret[:3])
@@ -555,8 +618,8 @@ func TestAgentOperatorScope(t *testing.T) {
 
 func TestAgentManagementFailClosed(t *testing.T) {
 	p := newPlane(t, site.Settings{DefaultGet: "allow"})
-	p.agentCall("GET", "credentials", "", "", "", 401)
 	auth, _ := p.agent(identity.CredentialOptions{Sub: "member"})
+	p.agentCall("GET", "credentials", "", "", "", 401)
 	p.agentCall("GET", "knocks", auth, "", "", 403)
 	p.agentCall("POST", "invites", auth, "", "{}", 403)
 	p.author("/rules.html", agentRules)
@@ -940,16 +1003,14 @@ func TestSignedDispatch(t *testing.T) {
 	}
 	auth, _ := p.agent(identity.CredentialOptions{Sub: "worker"})
 	for _, path := range []string{"/doc.html", "/open.html"} {
-		for _, header := range []string{"Signature", "Signature-Input", "Signature-Agent", "Authorization"} {
+		for _, header := range []string{"Signature", "Signature-Agent", "Authorization"} {
 			r := a.request("GET", path, "")
 			r.Header.Set("Cookie", identity.CookieSecure+"="+sid)
 			r.Header.Set(header, auth)
 			a.send(r, 401).Body.Close()
 		}
 	}
-	r := a.request("GET", "/open.html?one=1", "")
-	r.Header.Set("Signature-Input", strings.Replace(r.Header.Get("Signature-Input"), identity.SignatureTag, "web-bot-auth", 1))
-	a.send(r, 401).Body.Close()
+	var r *http.Request
 	body := "<html><body><ul></ul></body></html>"
 	r = a.request("PUT", "/doc.html", body)
 	r.Body = io.NopCloser(strings.NewReader(strings.Replace(body, "ul", "ol", 1)))
@@ -1104,4 +1165,114 @@ func TestSignedStream(t *testing.T) {
 	if err != nil || !strings.Contains(string(tail), "session-invalidated") || time.Since(start) > 2*time.Second {
 		t.Fatal("missing prompt stream reset", err)
 	}
+}
+
+type headerWitness struct {
+	seen atomic.Int32
+	last atomic.Value
+}
+
+func (i *headerWitness) Intercept(w http.ResponseWriter, r *http.Request, c *httpapi.Call) {
+	i.seen.Add(1)
+	i.last.Store(r.Header.Clone())
+	c.Next(w, r)
+}
+
+// A signature that does not name pagelike's tag is not pagelike's to judge.
+// Visitors that sign ordinary reads for somebody else (Web Bot Auth: tag
+// "web-bot-auth" with a Signature-Agent) are answered as they would be
+// unsigned: whoever their cookie says, or nobody. Their headers reach the
+// site's own code unchanged. Only a Signature-Input naming pagelike's tag
+// commits a request to verification, and that is refused unless it holds.
+func TestASignatureThatIsNotPagelikesIsNotJudged(t *testing.T) {
+	p := agentPlane(t)
+	a := p.signer()
+	a.invite() // a site that does have agent sign-in, and a pinned key
+	witness := new(headerWitness)
+	p.srv.Config.Handler.(*server.Server).Public.Intercept = witness
+	if err := p.s.Users.Upsert(t.Context(), identity.User{Sub: "member"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	member, err := p.s.Users.Login(t.Context(), "", &identity.Identity{Sub: "member"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := identity.CookieSecure + "=" + member
+	plain := p.do("GET", "t.localhost", "/open.html", "", nil)
+	want := readAll(plain)
+	if plain.StatusCode != 200 || !strings.Contains(want, "Open") {
+		t.Fatalf("an open read: %d %s", plain.StatusCode, want)
+	}
+	const sig = `sig1=:jdq0SqOwHdyHr9+r5jw3iYZH6aNGKijYp/EstF4RQTQdi5N5YYKrD+mCT1HA1nZDsi6nJKuHxUi/5Syp3rLWBA==:`
+	foreign := map[string]map[string]string{
+		"a Web Bot Auth visitor": {
+			"Signature-Agent": `"https://agent.example"`,
+			"Signature-Input": `sig1=("@authority" "signature-agent");created=1735689600;keyid="poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U";alg="ed25519";expires=1735693200;nonce="abcdefghijklmnop";tag="web-bot-auth"`,
+			"Signature":       sig,
+		},
+		"a Signature-Agent alone":    {"Signature-Agent": `"https://agent.example"`},
+		"a Signature alone":          {"Signature": sig},
+		"a Signature-Input untagged": {"Signature-Input": `sig1=("@method");created=1735689600;keyid="k"`, "Signature": sig},
+	}
+	for name, headers := range foreign {
+		before := witness.seen.Load()
+		r := p.do("GET", "t.localhost", "/open.html", "", headers)
+		if body := readAll(r); r.StatusCode != 200 || body != want {
+			t.Errorf("%s is answered %d %q, want the page any visitor gets", name, r.StatusCode, body)
+		}
+		for _, k := range []string{"Cache-Control", "Vary"} {
+			if r.Header.Get(k) != plain.Header.Get(k) {
+				t.Errorf("%s: %s is %q, want %q as for any visitor", name, k, r.Header.Get(k), plain.Header.Get(k))
+			}
+		}
+		if len(r.Cookies()) != len(plain.Cookies()) {
+			t.Errorf("%s gets %d cookies, any visitor %d", name, len(r.Cookies()), len(plain.Cookies()))
+		}
+		got, _ := witness.last.Load().(http.Header)
+		if witness.seen.Load() == before {
+			t.Errorf("%s never reached the site's own code", name)
+		}
+		for k, v := range headers {
+			if got.Get(k) != v {
+				t.Errorf("%s: the site's code saw %s %q, want it as sent", name, k, got.Get(k))
+			}
+		}
+		// Signed in, it is the person its cookie says.
+		headers["Cookie"] = cookie
+		r = p.do("GET", "t.localhost", "/doc.html", "", headers)
+		if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, "Members only") {
+			t.Errorf("%s with a person's session is answered %d %q", name, r.StatusCode, body)
+		}
+	}
+
+	// What names pagelike's tag is judged, and never reaches the site unproven.
+	before := witness.seen.Load()
+	for name, change := range map[string]func(*http.Request){
+		"an unknown key": func(r *http.Request) {
+			other := p.signer()
+			*r = *other.request("GET", "/open.html", "")
+		},
+		"a wrong signature": func(r *http.Request) { r.Header.Set("Signature", sig) },
+		"no signature":      func(r *http.Request) { r.Header.Del("Signature") },
+		"a Signature-Agent": func(r *http.Request) { r.Header.Set("Signature-Agent", `"https://agent.example"`) },
+		"a person's session beside it": func(r *http.Request) {
+			r.Header.Set("Signature", sig)
+			r.Header.Set("Cookie", cookie)
+		},
+	} {
+		r := a.request("GET", "/open.html", "")
+		change(r)
+		resp, err := p.srv.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 401 || resp.Header.Get("Cache-Control") != "private, no-store" || len(resp.Cookies()) != 0 {
+			t.Errorf("pagelike's tag with %s: %d, Cache-Control %q, %d cookies", name, resp.StatusCode, resp.Header.Get("Cache-Control"), len(resp.Cookies()))
+		}
+		resp.Body.Close()
+	}
+	if witness.seen.Load() != before {
+		t.Error("an unproven agent signature reached the site's own code")
+	}
+	a.send(a.request("GET", "/open.html", ""), 200).Body.Close()
 }

@@ -163,9 +163,52 @@ func ValidateSub(sub string) error {
 	return nil
 }
 
+// agentTables reports whether this site has agent tables, and makes them
+// first when create is set. A site has them from its first credential, knock
+// or invite and not before: most sites never use agent sign-in, and a managed
+// host cannot. Whatever only reads or ends agent state finds nothing on a
+// site without them, and makes nothing there.
+func (u *Users) agentTables(ctx context.Context, create bool) (bool, error) {
+	if err := u.schema(); err != nil {
+		return false, err
+	}
+	if u.agents.Load() {
+		return true, nil
+	}
+	if create {
+		if _, err := u.DB.ExecContext(ctx, agentSchema); err != nil {
+			return false, err
+		}
+		u.agents.Store(true)
+		return true, nil
+	}
+	// Asked each time while there are none: the command line makes them in
+	// another process. The last table of the schema stands for all of it.
+	var one int
+	err := u.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_nonces'`).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	u.agents.Store(true)
+	return true, nil
+}
+
+// AgentsInUse reports whether the site holds an agent credential. With its
+// knock mode, that is what says a site has agent sign-in to advertise.
+func (u *Users) AgentsInUse(ctx context.Context) bool {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
+		return false
+	}
+	var one int
+	return u.DB.QueryRowContext(ctx, `SELECT 1 FROM agent_credentials LIMIT 1`).Scan(&one) == nil
+}
+
 // CreateBearerCredential returns the plaintext exactly once, on success.
 func (u *Users) CreateBearerCredential(ctx context.Context, o CredentialOptions) (string, *Credential, error) {
-	if err := u.schema(); err != nil {
+	if _, err := u.agentTables(ctx, true); err != nil {
 		return "", nil, err
 	}
 	return mintCredential(ctx, u.DB, o, time.Now(), nil)
@@ -258,7 +301,7 @@ func (u *Users) CredentialTree(ctx context.Context, root string, recursive bool)
 }
 
 func (u *Users) listCredentials(ctx context.Context, root string, recursive bool) ([]Credential, error) {
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
 		return nil, err
 	}
 	q := `SELECT ` + credentialColumns + ` FROM agent_credentials`
@@ -284,8 +327,10 @@ func (u *Users) listCredentials(ctx context.Context, root string, recursive bool
 }
 
 func (u *Users) GetCredential(ctx context.Context, id string) (*Credential, error) {
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil {
 		return nil, err
+	} else if !ok {
+		return nil, sql.ErrNoRows
 	}
 	return scanCredential(u.DB.QueryRowContext(ctx, `SELECT `+credentialColumns+` FROM agent_credentials WHERE id=?`, id))
 }
@@ -295,8 +340,10 @@ func (u *Users) ResolveBearer(ctx context.Context, token string) (*Principal, er
 	if !strings.HasPrefix(token, "agt_") || len(token) != 4+base64.RawURLEncoding.EncodedLen(32) {
 		return nil, ErrInvalidCredentials
 	}
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil {
 		return nil, err
+	} else if !ok {
+		return nil, ErrInvalidCredentials
 	}
 	hash := tokenHash(token)
 	var stored string
@@ -331,7 +378,7 @@ func agentPrincipal(c *Credential) *Principal {
 
 // CredentialActive checks liveness without recording another use.
 func (u *Users) CredentialActive(ctx context.Context, id string) bool {
-	if u.schema() != nil || id == "" {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok || id == "" {
 		return false
 	}
 	var one int
@@ -339,11 +386,24 @@ func (u *Users) CredentialActive(ctx context.Context, id string) bool {
 		AND (expires_ms=0 OR expires_ms>?)`, id, time.Now().UnixMilli()).Scan(&one) == nil
 }
 
+// agentWrite changes agent state that is already there: on a site without
+// agent tables there is no such row, which it says as sql.ErrNoRows.
+func (u *Users) agentWrite(ctx context.Context, fn func(*sql.Tx, time.Time) error) error {
+	return u.agentTx(ctx, false, fn)
+}
+
+// agentCreate is agentWrite for what may be a site's first agent state.
+func (u *Users) agentCreate(ctx context.Context, fn func(*sql.Tx, time.Time) error) error {
+	return u.agentTx(ctx, true, fn)
+}
+
 // store.Open configures _txlock=immediate. Acquire the writer before
 // reading any admission limits, liveness or version preconditions.
-func (u *Users) agentWrite(ctx context.Context, fn func(*sql.Tx, time.Time) error) error {
-	if err := u.schema(); err != nil {
+func (u *Users) agentTx(ctx context.Context, create bool, fn func(*sql.Tx, time.Time) error) error {
+	if ok, err := u.agentTables(ctx, create); err != nil {
 		return err
+	} else if !ok {
+		return sql.ErrNoRows
 	}
 	tx, err := u.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -417,6 +477,9 @@ func (u *Users) RevokeManaged(ctx context.Context, id string, by Approver, opera
 }
 
 func (u *Users) RevokeCredentialsBySub(ctx context.Context, sub string) error {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
+		return err
+	}
 	return u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE agent_credentials SET status='revoked', revoked_ms=?
 			WHERE sub=? AND status='active'`, now.UnixMilli(), sub); err != nil {
@@ -439,6 +502,9 @@ func invalidateDelegations(ctx context.Context, tx *sql.Tx, now time.Time) error
 
 // PruneAgents retains ended credentials for the same grace period as sessions.
 func (u *Users) PruneAgents(ctx context.Context) error {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
+		return err
+	}
 	return u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
 		if err := expireKnocks(ctx, tx, now); err != nil {
 			return err

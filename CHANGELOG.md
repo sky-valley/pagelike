@@ -6,6 +6,16 @@
   Use `pagelike agent keygen` and `pagelike agent sign` locally.
 - Knock approval now requires the reviewed `approval_digest` (CLI `--digest`).
   Bound invites supply an omitted subject. Agent JSON errors include guidance.
+- Agent sign-in shows only on a site that uses it (knock mode not `closed`,
+  or an agent credential). Every other site, and every site of
+  `pagelike host`, answers as in v0.8.0: no challenge on a 401, no
+  `/.well-known/oauth-protected-resource`, no agent tables.
+- Only pagelike's own credentials are an agent's: `agt_`, `kct_` and `inv_`
+  bearers and signatures tagged `pagelike-agent-auth`. Other `Authorization`
+  headers and other signatures (Web Bot Auth) are answered as before.
+- A knock or an open invite no longer gives its requester an existing
+  account's name unless an operator names it. The reviewer's list says
+  `sub_is_account` and `unrestricted`.
 
 ## v0.8.0 — 2027-01-02
 

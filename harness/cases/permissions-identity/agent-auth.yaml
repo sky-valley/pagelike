@@ -1,14 +1,91 @@
 cases:
+  - id: authz.agent.quiet
+    title: A site without agent sign-in refuses as it always did and advertises nothing
+    area: permissions-identity
+    feature: public agent discovery
+    evidence: inferred
+    source: "R-PERM-55 (live 2026-09-28: a 401 carries no challenge) kept for every site that neither lets agents knock nor holds an agent credential; docs/spec/permissions-identity.md agent admission (2027-01-02)"
+    confidence: high
+    requires: []
+    root: true
+    live: false
+    site:
+      settings: {default_get: deny}
+      files:
+        - path: "/.well-known/oauth-protected-resource"
+          content_type: text/html
+          body: '<html><body>the site''s own page</body></html>'
+      rules:
+        - {actor: "*", resource: "/.well-known/*", method: GET, action: allow}
+    steps:
+      - name: a refusal names no way in
+        as: anonymous
+        request: {method: GET, path: "${P}/private.html"}
+        expect:
+          status: 401
+          headers_absent: [WWW-Authenticate, Link, Vary, Cache-Control]
+          body_not_contains: [agent-knock]
+      - name: the discovery address is the site's own
+        as: anonymous
+        request: {method: GET, path: "/.well-known/oauth-protected-resource"}
+        expect: {status: 200, body_contains: ["the site's own page"], body_not_contains: [pagelike_agent_auth]}
+      - name: a wrong agent token is refused and told nothing
+        as: anonymous
+        request: {method: GET, path: "/.well-known/oauth-protected-resource", headers: {Authorization: "Bearer agt_invalid"}}
+        expect:
+          status: 401
+          headers: {Cache-Control: "private, no-store"}
+          headers_absent: [WWW-Authenticate, Link, Set-Cookie]
+      - name: the door is closed
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json}, body: '{"sub":"runner"}'}
+        expect: {status: 403, headers_absent: [WWW-Authenticate, Link]}
+
+  - id: authz.agent.other-authorization
+    title: An Authorization header that is not an agent's leaves a person signed in
+    area: permissions-identity
+    feature: public agent credentials
+    evidence: inferred
+    source: "R-PERM-71 (client-source SKILL:329, demo-source SHOP admin-auth.html): an Authorization header creates no principal and stays visible to the site's code; it removes none either, as before agent credentials"
+    confidence: high
+    requires: [multi-actor, liquid]
+    live: false
+    actors:
+      visitor1: {sub: member}
+      worker: {bearer: {}}
+    site:
+      settings: {default_get: deny}
+      files:
+        - path: "${P}/member.html"
+          body: '<html xmlns:p="https://pagelove.org/1.0"><body><p p:template="text/liquid">[{{ request.auth.username }}|{{ request.headers.authorization }}]</p></body></html>'
+      rules:
+        - {actor: users, resource: "${P}/member.html", method: GET, action: allow}
+    steps:
+      - name: the application's own bearer
+        as: visitor1
+        request: {method: GET, path: "${P}/member.html", headers: {Authorization: "Bearer the-apps-own-token"}}
+        expect: {status: 200, body_contains: ['[member|Bearer the-apps-own-token]']}
+      - name: Basic
+        as: visitor1
+        request: {method: GET, path: "${P}/member.html", headers: {Authorization: "Basic dXNlcjpwYXNz"}}
+        expect: {status: 200, body_contains: ['[member|Basic dXNlcjpwYXNz]']}
+      - name: an agent token beside a session is the agent's alone
+        as: visitor1
+        request: {method: GET, path: "${P}/member.html", headers: {Authorization: "Bearer agt_invalid"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Cache-Control: "private, no-store"}}
+
   - id: authz.agent.discovery
-    title: L0 exposes protected resource metadata without signing in
+    title: L0 exposes protected resource metadata without signing in, once a site has agent sign-in
     area: permissions-identity
     feature: public agent discovery
     evidence: documented
     source: "RFC 9728 §§2, 3, 5 (2025-04); docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
     confidence: high
-    requires: []
+    requires: [multi-actor]
     root: true
     live: false
+    actors:
+      worker: {bearer: {}}
     site:
       settings: {default_get: deny}
     steps:
@@ -61,26 +138,72 @@ cases:
         expect: {status: 403}
 
   - id: authz.agent.signature
-    title: Signature headers commit even open reads to Ed25519 verification
+    title: A signature naming pagelike's tag commits even an open read to verification
     area: permissions-identity
     feature: public agent credentials
     evidence: documented
     source: "docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
     confidence: high
-    requires: []
+    requires: [multi-actor]
     live: false
+    actors:
+      worker: {bearer: {}}
     site:
       settings: {default_get: allow}
+      files:
+        - {path: "${P}/open.html", body: "<html><body>Open</body></html>"}
     steps:
       - as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Input: 'sig=("@method" "@target-uri");created=1;expires=2;keyid="k";alg="ed25519";nonce="abcdefghijklmnop";tag="pagelike-agent-auth"', Signature: "sig=:AAAA:"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization, Signature-Input", Cache-Control: "private, no-store"}}
+      - as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Input: 'sig=("@method");tag="pagelike-agent-auth"'}}
+        expect: {status: 401, headers_absent: [Set-Cookie]}
+
+  - id: authz.agent.foreign-signature
+    title: A signature that is not pagelike's is not judged, and its visitor reads as any other
+    area: permissions-identity
+    feature: public agent credentials
+    evidence: documented
+    source: "draft-ietf-webbotauth-httpsig-protocol-01 §5.2 (a signed request carries Signature, Signature-Input and Signature-Agent; tag web-bot-auth), §5.4 (an origin may discard signatures of another tag), appendix C.10 (an unverifiable signature leaves the request in the origin's existing path); docs/spec/permissions-identity.md R-PERM-L2 (2027-01-02)"
+    confidence: high
+    requires: [multi-actor, liquid]
+    live: false
+    actors:
+      worker: {bearer: {}}
+      visitor1: {sub: member}
+    site:
+      settings: {default_get: deny}
+      files:
+        - {path: "${P}/open.html", body: '<html xmlns:p="https://pagelove.org/1.0"><body><p p:template="text/liquid">Open to [{{ request.auth.username }}] signed by [{{ request.headers.signature-agent }}]</p></body></html>'}
+      rules:
+        - {actor: "*", resource: "${P}/open.html", method: GET, action: allow}
+    steps:
+      - name: a Web Bot Auth visitor
+        as: anonymous
+        request:
+          method: GET
+          path: "${P}/open.html"
+          headers:
+            Signature-Agent: '"https://agent.example"'
+            Signature-Input: 'sig1=("@authority" "signature-agent");created=1735689600;keyid="poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U";alg="ed25519";expires=1735693200;nonce="abcdefghijklmnop";tag="web-bot-auth"'
+            Signature: "sig1=:jdq0SqOwHdyHr9+r5jw3iYZH6aNGKijYp/EstF4RQTQdi5N5YYKrD+mCT1HA1nZDsi6nJKuHxUi/5Syp3rLWBA==:"
+        expect:
+          status: 200
+          headers_absent: [WWW-Authenticate]
+          body_contains: ['Open to [] signed by ["https://agent.example"]']
+      - name: a Signature-Agent alone
+        as: anonymous
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Agent: '"https://agent.example"'}}
+        expect: {status: 200, body_contains: ['Open to []']}
+      - name: a Signature alone
+        as: anonymous
         request: {method: GET, path: "${P}/open.html", headers: {Signature: "sig=:AAAA:"}}
-        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization, Signature-Input"}}
-      - as: anonymous
-        request: {method: GET, path: "${P}/open.html", headers: {Signature-Agent: "external"}}
-        expect: {status: 401, headers_absent: [Set-Cookie]}
-      - as: anonymous
-        request: {method: GET, path: "${P}/open.html", headers: {Signature-Input: 'sig=("@method");tag="web-bot-auth"'}}
-        expect: {status: 401, headers_absent: [Set-Cookie]}
+        expect: {status: 200, body_contains: ['Open to []']}
+      - name: signed in, it is the person its session says
+        as: visitor1
+        request: {method: GET, path: "${P}/open.html", headers: {Signature-Agent: '"https://agent.example"', Signature-Input: 'sig=("@method");tag="web-bot-auth"', Signature: "sig=:AAAA:"}}
+        expect: {status: 200, body_contains: ['Open to [member]']}
 
   - id: authz.agent.ed25519
     title: Signed-only pairing, claim and stateless signed reads
@@ -209,7 +332,7 @@ cases:
         as: author
         plane: public
         request: {method: GET, path: "${P}/member.html"}
-        expect: {status: 401, headers_absent: [Set-Cookie]}
+        expect: {status: 401}
       - name: public credential has no authoring access
         as: worker
         plane: dav
@@ -369,6 +492,76 @@ cases:
       - as: anonymous
         request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${bound}"}'}
         expect: {status: 201, body_contains: ['"sub":"runner"'], body_not_contains: [inv_]}
+
+  - id: authz.agent.account-name
+    title: A requester does not become an existing person by asking for their name
+    area: permissions-identity
+    feature: agent knock
+    evidence: inferred
+    source: "R-PERM-11, R-PERM-13 (a rule names a subject, and whoever carries the name has what it gives); docs/spec/permissions-identity.md R-PERM-APPROVAL (2027-01-02): a name the requester chose is an account's only when an operator says it"
+    confidence: high
+    requires: [multi-actor]
+    live: false
+    actors:
+      operator: {sub: operator}
+    site:
+      settings: {default_get: deny, knock_mode: open}
+      rules:
+        - {actor: operator, resource: "/-pagelike/agent/*", method: "*", action: allow}
+    steps:
+      - name: the requester is told nothing of the name
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json}, body: '{"sub":"operator"}'}
+        expect:
+          status: 202
+          body_not_contains: [sub_is_account, unrestricted]
+        capture:
+          tag: header.ETag
+          poll: header.Location
+          knock: 'header.Location|regex:knock/([a-f0-9]+)'
+          continuation: 'body|regex:(kct_[A-Za-z0-9_-]+)'
+          pairing: 'body|regex:user_code">([A-Z2-9-]+)<'
+      - name: the reviewer is told both
+        as: operator
+        request: {method: GET, path: "/-pagelike/agent/knocks", headers: {Accept: application/json}}
+        expect:
+          status: 200
+          body_contains: ['"sub":"operator"', '"sub_is_account":true', '"unrestricted":true']
+        capture:
+          digest: 'body|regex:"approval_digest":"(sha256:[0-9a-f]{64})"'
+      - name: approved as asked it is refused
+        as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}"}'
+        expect: {status: 409, body_contains: ['"error_description":"that sub is an existing account''s name'], body_not_contains: ["${pairing}"]}
+      - name: the requester still waits and learns nothing
+        as: anonymous
+        request: {method: GET, path: "${poll}", headers: {Authorization: "Bearer ${continuation}", Accept: application/json}}
+        expect: {status: 202, body_not_contains: [sub_is_account, "existing account"]}
+      - name: under another name it is approved
+        as: operator
+        request:
+          method: POST
+          path: "/-pagelike/agent/knocks/${knock}/approve"
+          headers: {Content-Type: application/json, Accept: application/json, If-Match: "${tag}"}
+          body: '{"user_code":"${pairing}","approval_digest":"${digest}","sub":"operator-agent","methods":["GET"]}'
+        expect: {status: 200, body_contains: ['"sub":"operator-agent"', '"sub_is_account":false', '"unrestricted":false']}
+      - name: an invite that leaves the name open
+        as: operator
+        request: {method: POST, path: "/-pagelike/agent/invites", headers: {Content-Type: application/json, Accept: application/json}, body: '{"methods":["GET"],"uses":2}'}
+        expect: {status: 201}
+        capture: {unbound: 'body|regex:(inv_[A-Za-z0-9_-]+)'}
+      - name: does not leave an account's name open
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${unbound}","sub":"operator"}'}
+        expect: {status: 403, body_contains: ['"error_description":"request denied'], body_not_contains: [agt_, account]}
+      - name: and admits a new one
+        as: anonymous
+        request: {method: POST, path: "/-pagelike/agent/knock", headers: {Content-Type: application/json, Accept: application/json}, body: '{"invite":"${unbound}","sub":"helper"}'}
+        expect: {status: 201, body_contains: ['"sub":"helper"']}
 
   - id: authz.agent.admission
     title: Public documents and wildcard rules do not grant management authority
