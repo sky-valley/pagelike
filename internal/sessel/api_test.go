@@ -268,3 +268,97 @@ func TestSelectorNamespacesAndIsa(t *testing.T) {
 		t.Error("an undeclared namespace prefix must fail")
 	}
 }
+
+func TestDocumentParseFragmentRoot(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "fragment root and descendant selectors",
+			src: `
+				let doc = Document.parse("<div class='card'><p>Hello</p></div>");
+				[
+					doc.${ .card }.count(),
+					doc.${ div }.first()?.attr("class"),
+					doc.${ .card > p }.first()?.text(),
+					doc.${ > p }.first()?.text(),
+					doc.${ :root }.first()?.attr("class"),
+					doc.attr("class"),
+					doc.text(),
+					doc.getHTML(),
+					doc.outerHTML(),
+					doc.children().count()
+				]`,
+			want: `[1,"card","Hello","Hello","card","card","Hello","<p>Hello</p>","<div class=\"card\"><p>Hello</p></div>",1]`,
+		},
+		{
+			name: "provenance, type checks, and from source",
+			src: `
+				let doc = Document.parse("<div class='card'><p>Hello</p></div>");
+				[
+					doc.path(),
+					doc.document(),
+					doc.metadata(),
+					doc isa Document,
+					doc isa Element,
+					(${ .card } from doc).count()
+				]`,
+			want: `[null,null,null,true,true,1]`,
+		},
+		{
+			name: "sub-select result is plain immutable element and excludes self",
+			src: `
+				let doc = Document.parse("<div class='card'><p>Hello</p></div>");
+				let card = doc.${ .card }.first();
+				let mutated = try { card.text("x"); "ok" } catch (e) { e.type };
+				[card.${ .card }.count(), card.${ p }.count(), mutated]`,
+			want: `[0,1,"TypeError"]`,
+		},
+		{
+			name: "Element.fromString still excludes receiver on sub-select",
+			src: `
+				let el = Element.fromString("<div class='card'><p>Hello</p></div>");
+				[el.${ .card }.count(), el.${ p }.count(), el isa Document]`,
+			want: `[0,1,false]`,
+		},
+		{
+			name: "multi-element fragment and full document",
+			src: `
+				let multi = Document.parse("<p class='a'>1</p><p class='b'>2</p>");
+				let full = Document.parse("<!DOCTYPE html><html lang='en'><body><p>Hi</p></body></html>");
+				[
+					multi.${ .a }.first()?.text(),
+					multi.${ p }.count(),
+					full.${ html }.first()?.attr("lang"),
+					full.${ :root }.first()?.attr("lang"),
+					full.${ > body }.count()
+				]`,
+			want: `["1",2,"en","en",1]`,
+		},
+		{
+			name: "embedding detaches from virtual document root",
+			src: `
+				let frag = Document.parse("<div class='card'><p>Hello</p></div>");
+				let outer = new section { frag };
+				[outer.${ .card }.count(), frag.${ .card }.count(), frag isa Document]`,
+			want: `[1,0,false]`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := eval(t, nil, tc.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := sessel.EncodeJSON(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tc.want {
+				t.Errorf("got  %s\nwant %s", b, tc.want)
+			}
+		})
+	}
+}

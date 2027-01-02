@@ -639,7 +639,7 @@ func parseDocument(s string) (Value, error) {
 		if root == nil {
 			return nil, typeErr("Document.parse(): no root element")
 		}
-		return &Element{Node: root, Mutable: true}, nil
+		return &Element{Node: root, Mutable: true, docNode: doc}, nil
 	}
 	nodes, err := dom.ParseBodyFragment(s)
 	if err != nil {
@@ -651,8 +651,10 @@ func parseDocument(s string) (Value, error) {
 			elems = append(elems, c)
 		}
 	}
+	doc := &html.Node{Type: html.DocumentNode}
 	if len(elems) == 1 && len(nodes) == 1 {
-		return &Element{Node: elems[0], Mutable: true}, nil
+		doc.AppendChild(elems[0])
+		return &Element{Node: elems[0], Mutable: true, docNode: doc}, nil
 	}
 	body := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	for _, c := range nodes {
@@ -661,7 +663,8 @@ func parseDocument(s string) (Value, error) {
 		}
 		body.AppendChild(c)
 	}
-	return &Element{Node: body, Mutable: true}, nil
+	doc.AppendChild(body)
+	return &Element{Node: body, Mutable: true, docNode: doc}, nil
 }
 
 // firstItemIn is the first itemscope element below n in tree order.

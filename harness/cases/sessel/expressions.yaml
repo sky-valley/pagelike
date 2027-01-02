@@ -2662,6 +2662,13 @@
     [el.${p}.first()?.text(), el.attr("class")]
   expect_json: ["Hello", "card"]
   source: "[TYP] §Document (Document.parse)"
+- id: sessel.expr.new.document-parse-root-select
+  expr: |-
+    let doc = Document.parse("<div class='card'><p>Hello</p></div>");
+    [doc.${.card}.count(), doc.${.card > p}.first()?.text(), doc.${> p}.first()?.text(), doc.${:root}.first()?.attr("class"), doc.attr("class"), doc.text(), doc.getHTML()]
+  expect_json: [1, "Hello", "Hello", "card", "card", "Hello", "<p>Hello</p>"]
+  evidence: inferred
+  source: "spec R-SESSEL-244; DOMParser / Document.querySelectorAll root-matching semantics"
 - id: sessel.expr.new.svg-namespace
   expr: |-
     @namespace svg url("http://www.w3.org/2000/svg");
