@@ -305,7 +305,7 @@ type CookiePolicy struct {
 	// Name overrides the cookie name (default CookieSecure on secure
 	// origins, CookieInsecure otherwise).
 	Name string
-	// Secure marks the cookie Secure (TLS origins and localhost).
+	// Secure marks the cookie Secure (TLS origins).
 	Secure bool
 	// Partitioned selects SameSite=None; Partitioned (for sites embedded in
 	// other sites' frames) instead of the default SameSite=Lax.

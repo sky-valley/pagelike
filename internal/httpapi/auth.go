@@ -103,7 +103,7 @@ func (p *Public) cookiePolicy(r *http.Request, s *site.Site) identity.CookiePoli
 	set := s.Settings()
 	return identity.CookiePolicy{
 		Name:        set.SessionCookie,
-		Secure:      identity.IsTLS(r, p.TrustProxy) || isLocalhostName(hostOnly(r.Host)),
+		Secure:      identity.IsTLS(r, p.TrustProxy),
 		Partitioned: set.Cookies == "partitioned",
 	}
 }
