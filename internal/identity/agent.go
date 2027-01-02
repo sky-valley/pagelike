@@ -188,7 +188,7 @@ func (u *Users) agentTables(ctx context.Context, create bool) (bool, error) {
 	// Asked each time while there are none: the command line makes them in
 	// another process. The last table of the schema stands for all of it.
 	var one int
-	err := u.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_invites'`).Scan(&one)
+	err := u.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_nonces'`).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

@@ -87,7 +87,7 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	}
 	// Apply these at commit time, after processors, blob caching, 304
 	// handling and error rendering have finished replacing headers.
-	signed := signedRequest(r.Header)
+	signed := p.signedRequest(r.Header)
 	out.beforeWrite = func(status int) {
 		if rc.stateless {
 			w.Header().Set("Cache-Control", privateNoStore)

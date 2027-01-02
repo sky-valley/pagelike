@@ -940,12 +940,16 @@ finalize(result, method, isSSE):
 - **Cases:** `authz.actor.401-vs-403`, `authz.error.403-for-authenticated`.
 
 ### R-PERM-55 — The 401 document
-- **pagelike extension.** A standalone site accepting knocks or holding an
-  agent credential adds a Bearer challenge with `resource_metadata` (RFC 9728 §5.1), a Signature
-  challenge, a link to `/.well-known/oauth-protected-resource`,
+- **pagelike extension.** A site that has agent sign-in (see
+  [agent admission](#agent-admission)) adds to its public authorization
+  refusals a Bearer challenge with `resource_metadata` (RFC 9728 §5.1), an
+  Ed25519 Signature challenge, a link to
+  `/.well-known/oauth-protected-resource`,
   `Vary: Authorization, Signature-Input` and
-  `Cache-Control: private, no-store` (`authz.agent.discovery`). Other sites
-  retain the ordinary document path and the refusal below (`authz.agent.quiet`).
+  `Cache-Control: private, no-store` (`authz.agent.discovery`). Every other
+  site, and every site of a managed host, answers with the observed PageLove
+  response below and nothing more (`authz.error.401-no-www-authenticate`,
+  `authz.agent.quiet`).
 - **Behavior:** Status `401`, `Content-Type: text/html; charset=utf-8`, no
   `WWW-Authenticate` header, body exactly this template (whitespace as shown;
   `{resource}` is the canonical document path of the request, e.g. `/index.html`
@@ -1172,12 +1176,15 @@ finalize(result, method, isSSE):
 - **Source:** D-SES; D-REQ; KANBAN:155-158.
 
 ### R-PERM-71 — API keys and `Authorization` headers are not end-user identity
-- **pagelike extension.** A valid per-site `agt_` bearer or pinned Ed25519 key authenticates an
-  agent on the public plane. The server strips `agt_`, `kct_` and `inv_` bearers
-  before composition or reactions and suppresses session fallback. The
-  response is `private, no-store` without `Set-Cookie`. Scoped credentials
-  can read `/-pagelike/whoami` with GET or HEAD. JSON includes `cred_id`
-  and any `label` (display only), `sponsor` and `delegated_by`.
+- **pagelike extension.** A valid per-site `agt_` bearer or pinned Ed25519
+  key authenticates an agent on the public plane. Only `agt_`, `kct_` and
+  `inv_` bearers and signatures tagged `pagelike-agent-auth` suppress
+  session fallback. The server removes these bearer headers before
+  composition or reactions. Invalid agent credentials cannot borrow a
+  session. Responses are `private, no-store` without `Set-Cookie`.
+  Scoped credentials can read `/-pagelike/whoami` with GET or HEAD.
+  JSON includes `cred_id` and any `label` (display only), `sponsor` and
+  `delegated_by`. See [agent admission](#agent-admission).
 - **Behavior:** Console API keys (`pk_…`, `Authorization: Bearer`) authenticate
   the console and WebDAV only. On the public plane the server now hides `pk_`
   values from site code (templates, composition and triggers; ADR-0006),
@@ -1549,7 +1556,11 @@ is open or invite-only, or it holds a credential. Revoked and expired rows
 count until pruning after the 24-hour grace period. They cannot authenticate.
 On other sites the metadata path belongs to the site and a refusal carries
 no challenge. Managed hosts use platform identity and never advertise
-agent sign-in.
+agent sign-in. On `pagelike host` the edge authenticates with the
+`Authorization` header, which is removed before site dispatch. Substituting
+an `agt_` token for the edge credential returns 401 at that boundary.
+With valid edge authentication even a `pagelike-agent-auth` signature is
+treated as unsigned. No agent tables are created.
 
 The default mode is `closed`. Set `pagelike agent config --site NAME
 --knock-mode open` to accept requests or choose `invite-only` to require
@@ -1663,9 +1674,19 @@ document authorization on every request.
 
 R-PERM-L2 (documented, pagelike extension, 2027-01-02). Discovery adds
 `http-signature-ed25519` and the tag `pagelike-agent-auth`. The same scope
-and revocation rules apply as for bearer credentials. A signature header
-selects this method exclusively, even on an open resource. L2b directory
-lookup via `Signature-Agent` is deferred. External keys and tags are rejected.
+and revocation rules apply as for bearer credentials. On a standalone site, a signature whose
+`Signature-Input` names the tag `pagelike-agent-auth` selects this method
+exclusively, even on an open resource: it must verify against a pinned key
+or the request is refused with 401. A signature of any other tag is not
+pagelike's to judge. Agents that sign every request for the networks they
+cross (Web Bot Auth, `tag="web-bot-auth"`, with `Signature-Agent`) are
+answered as if unsigned, a cookie session beside such headers still applies,
+and the headers reach the site's own code unchanged
+(draft-ietf-webbotauth-httpsig-protocol-01 §5.4: an origin may discard
+signatures of another tag; appendix C.10: a signature that cannot be
+verified leaves the request in the origin's existing path;
+`authz.agent.foreign-signature`). L2b directory lookup via `Signature-Agent`
+is deferred.
 
 Use `pagelike agent keygen --out agent.pem` and keep the private file local.
 POST a signed knock including `public_key` as an Ed25519 public JWK or
@@ -1673,6 +1694,9 @@ POST a signed knock including `public_key` as an Ed25519 public JWK or
 of the compact JSON object in crv, kty, x order. An invite redeems directly
 (201). Otherwise share the pairing code as above and sign each poll with
 the same key. Approved polls return credential metadata idempotently (200).
+Delegated signed claims receive the same server-assigned `ag_<id>` subject
+as bearer claims. Repeating the signed poll returns the same identity
+(`authz.agent.signed-child`).
 Neither path issues a bearer or continuation token. Duplicate registered
 keys return 409. Only public key material is stored.
 

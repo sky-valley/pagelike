@@ -58,7 +58,7 @@ func (p *Public) authEndpoint(w http.ResponseWriter, r *http.Request, rc *reqCtx
 // Only agent credentials suppress session fallback (R-PERM-71).
 func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (*identity.Principal, error) {
 	s := rc.site
-	if signedRequest(r.Header) {
+	if p.signedRequest(r.Header) {
 		rc.stateless = true
 		return p.signedPrincipal(w, r, rc)
 	}

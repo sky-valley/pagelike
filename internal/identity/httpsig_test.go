@@ -179,6 +179,10 @@ func TestSignatureReplay(t *testing.T) {
 	if u.VerifyPinned(ctx, sig, "") == nil {
 		t.Fatal("unapproved key")
 	}
+	// mintCredential is the inside of a first credential; the tables come with its callers.
+	if _, err := u.agentTables(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	opts := CredentialOptions{Sub: "runner", Roles: []string{"reader"}, Sponsor: "owner", DelegatedBy: "parent"}
 	_, c, err := mintCredential(ctx, u.DB, opts, now, &SignatureProof{keyID: key.KeyID, jwk: string(key.JWK)})
 	if err != nil {
