@@ -416,15 +416,32 @@ type selRoot struct {
 	node    *html.Node // a document node (whole document) or an element (descendants)
 	doc     *Document
 	elem    bool
+	self    bool // with elem: the element is the top of a built tree and is searched too
 	mutable bool
 }
 
+// addElement adds el as a from-source (R-SESSEL-205).
 func (rs *rootSet) addElement(el *Element) {
 	if el.isDocRoot() {
 		rs.roots = append(rs.roots, selRoot{node: el.Doc.Root, doc: el.Doc, mutable: el.Mutable})
 		return
 	}
-	rs.roots = append(rs.roots, selRoot{node: el.Node, doc: el.Doc, elem: true, mutable: el.Mutable})
+	rs.roots = append(rs.roots, selRoot{node: el.Node, doc: el.Doc, elem: true, self: topOfBuiltTree(el), mutable: el.Mutable})
+}
+
+// topOfBuiltTree reports whether el is the top of a tree the program built
+// itself: the value new, Document.parse, Element.fromString or .clone()
+// returned, while it has not been put into another tree. A selector run on
+// such a value can match the element itself; on anything read from storage,
+// on what a selector found, and on a handle inside a tree it matches
+// descendants only (live 2027-01-02, LO-17). The root of a parsed full
+// document hangs from its document node and is the top of its tree.
+func topOfBuiltTree(el *Element) bool {
+	if !el.built || !el.Mutable || el.Doc != nil || el.Node == nil {
+		return false
+	}
+	p := el.Node.Parent
+	return p == nil || p.Type == html.DocumentNode
 }
 
 func (ev *evaluator) siteRoots() (*rootSet, error) {
@@ -581,12 +598,18 @@ func (ev *evaluator) matchRoots(sel *selector.Selector, rs *rootSet) (List, erro
 		g := sel.Group()
 		visited := 0
 		var matches []*html.Node
-		if r.elem {
+		switch {
+		case r.elem && r.self:
+			g = selector.BindScope(g, r.node)
+			asDocumentRoot(r.node, func() {
+				matches = collectMatches(r.node, g, matches, &visited)
+			})
+		case r.elem:
 			g = selector.BindScope(g, r.node)
 			for c := r.node.FirstChild; c != nil; c = c.NextSibling {
 				matches = collectMatches(c, g, matches, &visited)
 			}
-		} else {
+		default:
 			matches = collectMatches(r.node, g, matches, &visited)
 		}
 		if err := ev.r.ops(visited); err != nil {
@@ -606,6 +629,21 @@ func (ev *evaluator) matchRoots(sel *selector.Selector, rs *rootSet) (List, erro
 		}
 	}
 	return out, ev.r.alloc(24 * len(out))
+}
+
+// asDocumentRoot runs f while root, an element with no parent, stands as the
+// only child of a document node, so that :root and the pseudo-classes that
+// count siblings see it as they see a stored document's root (live
+// 2027-01-02: :root matches a parsed root). A built tree belongs to the one
+// evaluation that made it, and f runs no program code.
+func asDocumentRoot(root *html.Node, f func()) {
+	if root.Parent != nil {
+		f()
+		return
+	}
+	root.Parent = &html.Node{Type: html.DocumentNode, FirstChild: root, LastChild: root}
+	defer func() { root.Parent = nil }()
+	f()
 }
 
 // collectMatches walks n and its descendants in tree order without
@@ -634,15 +672,16 @@ func (ev *evaluator) subSelect(v Value, tpl *selTemplate, sc *scope) (Value, err
 	}
 	// Results are stored (immutable) elements even under a constructed
 	// element (live 2026-09-29): mutate a constructed tree through
-	// children() instead.
+	// children() instead. Being immutable, a result is never the top of a
+	// built tree, so a further sub-select on it matches below it only.
 	rs := &rootSet{}
 	switch x := v.(type) {
 	case *Element:
-		rs.roots = append(rs.roots, selRoot{node: x.Node, doc: x.Doc, elem: true})
+		rs.roots = append(rs.roots, selRoot{node: x.Node, doc: x.Doc, elem: true, self: topOfBuiltTree(x)})
 	case List:
 		for _, it := range x {
 			if el, ok := it.(*Element); ok {
-				rs.roots = append(rs.roots, selRoot{node: el.Node, doc: el.Doc, elem: true})
+				rs.roots = append(rs.roots, selRoot{node: el.Node, doc: el.Doc, elem: true, self: topOfBuiltTree(el)})
 			}
 		}
 	default:

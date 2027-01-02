@@ -142,6 +142,12 @@ type Element struct {
 	Doc     *Document
 	Class   Class
 	Mutable bool
+	// built marks the value that new, Document.parse, Element.fromString or
+	// .clone() returned: while it is the top of its tree, a selector run on
+	// it can match it (R-SESSEL-211). A handle reached from it (children(),
+	// parent()), an instance of a schema class, and an element handed over
+	// by a host are not built.
+	built bool
 }
 
 // NewElement wraps a detached node as a constructed (mutable) element.

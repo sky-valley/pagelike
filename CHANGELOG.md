@@ -33,6 +33,16 @@ Changed:
   what a client retries its conditional write with, and for a `416`. A body
   replaced on any other response, or on one a processor moves into or out of
   `4xx`, still loses both ([R-REACT-44](docs/spec/reacting.md)).
+- In Sessel, a selector run on the top of a tree the program built matches
+  that element too, as on PageLove: `Document.parse("<li>x</li>").${ li }`
+  holds the `li`, where it held nothing. So do `Element.fromString`, `new`
+  and `.clone()`, a list of such elements, and such an element as a `from`
+  source; `:root` matches it. Nothing read from storage changes: a stored
+  document, a queried element and what a selector found are searched below
+  themselves only, as before. A program that wrapped its input to reach the
+  top element (`Document.parse("<div>" + body + "</div>")`) reads the same
+  as before, and still needs the wrapper to count how many elements it was
+  given ([R-SESSEL-211](docs/spec/sessel.md), LO-17).
 
 ## v0.7.0 — 2026-12-29
 

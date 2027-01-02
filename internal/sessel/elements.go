@@ -478,7 +478,11 @@ func (ev *evaluator) elementMethod(el *Element, name string, args []Value) (Valu
 		return selectorOf(n), true, nil
 	case "clone":
 		c := dom.Clone(n)
-		return &Element{Node: c, Mutable: true, Class: el.Class}, true, ev.r.alloc(256)
+		wrapper := ev.r.wrappers[n]
+		if wrapper {
+			ev.r.wrappers[c] = true
+		}
+		return &Element{Node: c, Mutable: true, Class: el.Class, built: el.Class == nil && !wrapper}, true, ev.r.alloc(256)
 	case "children":
 		out := List{}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -621,14 +625,14 @@ func fromString(s string) (Value, error) {
 			if c.Parent != nil {
 				c.Parent.RemoveChild(c)
 			}
-			return &Element{Node: c, Mutable: true}, nil
+			return &Element{Node: c, Mutable: true, built: true}, nil
 		}
 	}
 	return nil, typeErr("Element.fromString(): the input contains no element")
 }
 
 // parseDocument implements Document.parse (R-SESSEL-244).
-func parseDocument(s string) (Value, error) {
+func (ev *evaluator) parseDocument(s string) (Value, error) {
 	t := strings.ToLower(strings.TrimLeft(s, " \t\r\n\f"))
 	if strings.HasPrefix(t, "<!doctype") || strings.HasPrefix(t, "<html") {
 		doc, err := dom.Parse([]byte(s))
@@ -639,7 +643,7 @@ func parseDocument(s string) (Value, error) {
 		if root == nil {
 			return nil, typeErr("Document.parse(): no root element")
 		}
-		return &Element{Node: root, Mutable: true}, nil
+		return &Element{Node: root, Mutable: true, built: true}, nil
 	}
 	nodes, err := dom.ParseBodyFragment(s)
 	if err != nil {
@@ -652,7 +656,7 @@ func parseDocument(s string) (Value, error) {
 		}
 	}
 	if len(elems) == 1 && len(nodes) == 1 {
-		return &Element{Node: elems[0], Mutable: true}, nil
+		return &Element{Node: elems[0], Mutable: true, built: true}, nil
 	}
 	body := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	for _, c := range nodes {
@@ -661,6 +665,10 @@ func parseDocument(s string) (Value, error) {
 		}
 		body.AppendChild(c)
 	}
+	if ev.r.wrappers == nil {
+		ev.r.wrappers = map[*html.Node]bool{}
+	}
+	ev.r.wrappers[body] = true
 	return &Element{Node: body, Mutable: true}, nil
 }
 

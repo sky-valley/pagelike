@@ -937,7 +937,7 @@ func (ev *evaluator) namespaceMethod(ns *TypeNS, name string, args []Value) (Val
 			if err != nil {
 				return nil, true, err
 			}
-			v, err := parseDocument(s)
+			v, err := ev.parseDocument(s)
 			return v, true, err
 		}
 	}

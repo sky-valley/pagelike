@@ -269,82 +269,99 @@ func TestSelectorNamespacesAndIsa(t *testing.T) {
 	}
 }
 
-func TestDocumentParseFragmentRoot(t *testing.T) {
-	cases := []struct {
-		name string
-		src  string
-		want string
-	}{
-		{
-			name: "fragment root and descendant selectors",
-			src: `
-				let doc = Document.parse("<div class='card'><p>Hello</p></div>");
-				[
-					doc.${ .card }.count(),
-					doc.${ div }.first()?.attr("class"),
-					doc.${ .card > p }.first()?.text(),
-					doc.${ > p }.first()?.text(),
-					doc.${ :root }.first()?.attr("class"),
-					doc.attr("class"),
-					doc.text(),
-					doc.getHTML(),
-					doc.outerHTML(),
-					doc.children().count()
-				]`,
-			want: `[1,"card","Hello","Hello","card","card","Hello","<p>Hello</p>","<div class=\"card\"><p>Hello</p></div>",1]`,
-		},
-		{
-			name: "provenance, type checks, and from source",
-			src: `
-				let doc = Document.parse("<div class='card'><p>Hello</p></div>");
-				[
-					doc.path(),
-					doc.document(),
-					doc.metadata(),
-					doc isa Document,
-					doc isa Element,
-					(${ .card } from doc).count()
-				]`,
-			want: `[null,null,null,true,true,1]`,
-		},
-		{
-			name: "sub-select result is plain immutable element and excludes self",
-			src: `
-				let doc = Document.parse("<div class='card'><p>Hello</p></div>");
-				let card = doc.${ .card }.first();
-				let mutated = try { card.text("x"); "ok" } catch (e) { e.type };
-				[card.${ .card }.count(), card.${ p }.count(), mutated]`,
-			want: `[0,1,"TypeError"]`,
-		},
-		{
-			name: "Element.fromString still excludes receiver on sub-select",
-			src: `
-				let el = Element.fromString("<div class='card'><p>Hello</p></div>");
-				[el.${ .card }.count(), el.${ p }.count(), el isa Document]`,
-			want: `[0,1,false]`,
-		},
-		{
-			name: "multi-element fragment and full document",
-			src: `
-				let multi = Document.parse("<p class='a'>1</p><p class='b'>2</p>");
-				let full = Document.parse("<!DOCTYPE html><html lang='en'><body><p>Hi</p></body></html>");
-				[
-					multi.${ .a }.first()?.text(),
-					multi.${ p }.count(),
-					full.${ html }.first()?.attr("lang"),
-					full.${ :root }.first()?.attr("lang"),
-					full.${ > body }.count()
-				]`,
-			want: `["1",2,"en","en",1]`,
-		},
-		{
-			name: "embedding detaches from virtual document root",
-			src: `
-				let frag = Document.parse("<div class='card'><p>Hello</p></div>");
-				let outer = new section { frag };
-				[outer.${ .card }.count(), frag.${ .card }.count(), frag isa Document]`,
-			want: `[1,0,false]`,
-		},
+// A sub-select reaches the root of a tree the script built itself (parsed,
+// new, cloned) and never what a sub-select handed back: real PageLove's
+// answers of 2027-01-02 (LO-17), by the probe question that asked each.
+func TestSubSelectReachesTheRootOfABuiltTree(t *testing.T) {
+	const card = `"<div class='card'><p>Hello</p></div>"`
+	cases := []struct{ name, src, want string }{
+		{"q1: the one element Document.parse was given",
+			`let d = Document.parse(` + card + `); [d.${.card}.count(), d.${div}.count(), d.${*}.count(), d.${p}.count(), d.attr("class")]`,
+			`[1,1,2,1,"card"]`},
+		{"q2: the same markup through Element.fromString",
+			`let d = Element.fromString(` + card + `); [d.${.card}.count(), d.${div}.count(), d.${*}.count(), d.${p}.count(), d.attr("class")]`,
+			`[1,1,2,1,"card"]`},
+		{"q3: a fragment wrapped in a bare div",
+			`let d = Document.parse("<div>" + "<div class='note'>x</div>" + "</div>"); [d.${div}.count(), d.${.note}.count(), d.${*}.count(), d.children().count()]`,
+			`[2,1,2,1]`},
+		{"q8: a parsed fragment is an Element and no Document",
+			`let d = Document.parse(` + card + `); [d isa Document, d isa Element]`,
+			`[false,true]`},
+		{"b1: an element made with new",
+			`let d = new div.card { new p { "Hello" } }; [d.${.card}.count(), d.${div}.count(), d.${*}.count(), d.${p}.count()]`,
+			`[1,1,2,1]`},
+		{"b2: a clone",
+			`let d = Document.parse(` + card + `).clone(); [d.${.card}.count(), d.${*}.count(), d.${p}.count()]`,
+			`[1,2,1]`},
+		{"b6: the root is :root",
+			`let d = Document.parse(` + card + `); d.${:root}.count()`,
+			`1`},
+		{"b7: what a sub-select found is searched below itself only",
+			`let d = Document.parse(` + card + `); let r = d.${.card}.first(); [r.${.card}.count(), r.${p}.count()]`,
+			`[0,1]`},
+		{"b8: a list of roots",
+			`let d = Document.parse(` + card + `); [[d].${.card}.count(), [d].${p}.count()]`,
+			`[1,1]`},
+		{"b10: a root has no parent",
+			`Document.parse(` + card + `).parent() == null`,
+			`true`},
+		{"b11: a root cannot be replaced",
+			`let d = Document.parse(` + card + `); try { d.replaceWith(new p {}); "replaced" } catch (e) { e.type }`,
+			`"TypeError"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := eval(t, nil, tc.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := sessel.EncodeJSON(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tc.want {
+				t.Errorf("got  %s\nwant %s", b, tc.want)
+			}
+		})
+	}
+}
+
+// Where real PageLove answers a question about a built tree with an error
+// (2027-01-02, LO-17), pagelike keeps the answer it gave before and stays
+// by the same rule: only the top of a built tree matches itself.
+func TestSubSelectWhereRealPageLoveRefuses(t *testing.T) {
+	const card = `"<div class='card'><p>Hello</p></div>"`
+	cases := []struct{ name, src, want string }{
+		{"q4: a parsed full document, whose root is the top of its tree",
+			`let d = Document.parse("<!DOCTYPE html><html class='full'><body><p>x</p></body></html>"); [d.${html}.count(), d.${.full}.count(), d.${body}.count(), d.${p}.count(), d isa Document]`,
+			`[1,1,1,1,false]`},
+		{"b3: a handle from children() is inside the tree",
+			`let k = Document.parse("<div><p class='x'><b>t</b></p></div>").children().first(); [k.${.x}.count(), k.${p}.count(), k.${*}.count(), k.${b}.count()]`,
+			`[0,0,1,1]`},
+		{"b4: several top-level elements are all kept, and what holds them is none of them",
+			`let d = Document.parse("<p class='a'>a</p><p>b</p>"); [d.${p}.count(), d.${.a}.count(), d.${*}.count(), d.${body}.count(), d.children().count()]`,
+			`[2,1,2,0,2]`},
+		{"b4: nor is a clone of what holds them, nor a second handle on it",
+			`let d = Document.parse("<p class='a'>a</p><p>b</p>"); [d.clone().${body}.count(), d.clone().${p}.count(), d.children().first().parent().${body}.count()]`,
+			`[0,2,0]`},
+		{"b5: a selector that starts with a combinator is relative to the root",
+			`let d = Document.parse(` + card + `); [d.${> p}.count(), d.${> div}.count()]`,
+			`[1,0]`},
+		{"b9: from an element is its sub-select",
+			`let d = Document.parse(` + card + `); [(${.card} from d).count(), (${p} from d).count()]`,
+			`[1,1]`},
+		{"b12: text before the element",
+			`let d = Document.parse("hello <p class='a'>a</p>"); [d.${p}.count(), d.${*}.count(), d.children().count()]`,
+			`[1,1,1]`},
+		{"a root put into another tree is a root no longer",
+			`let d = Document.parse(` + card + `); let outer = new section { d }; [outer.${.card}.count(), d.${.card}.count(), outer.${section}.count()]`,
+			`[1,0,1]`},
+		{"a handle taken out of its tree is a handle still, and a clone of it is a value of its own",
+			`let d = Document.parse("<div><p class='x'><b>t</b></p></div>"); let k = d.children().first(); k.remove(); [k.${.x}.count(), k.${b}.count(), k.clone().${.x}.count(), d.children().count()]`,
+			`[0,1,1,0]`},
+		{"a template's content is as before",
+			`let c = Document.parse("<div><template><li class='a'><b>1</b></li><li>2</li></template></div>").${template}.first().content(); [c.count(), c.${li}.count(), c.first().${.a}.count(), c.${b}.count()]`,
+			`[2,0,0,1]`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

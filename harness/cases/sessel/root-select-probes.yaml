@@ -1,11 +1,13 @@
-# Probe of 2027-01-02: does a sub-select reach the receiver's own root element?
-# R-SESSEL-211 says "the receiver itself never matches", with medium confidence:
-# the docs say only that a sub-select "runs a CSS selector against an element's
-# subtree". No observation before this one asks the question at a root.
-# PageLove serves a Sessel QUERY to no outside caller since the docs of
-# 2026-11-23 (R-PROTO-144), so each question runs inside a GET Trigger, which
-# answers with a thrown 422 whose message carries the counts. Expectations
-# stay loose until the answers are in.
+# Which element does a selector run on a value reach: only what is below it,
+# or the value's own top element too? Asked of real PageLove on 2027-01-02
+# (LO-17). PageLove serves a Sessel QUERY to no outside caller since the docs
+# of 2026-11-23 (R-PROTO-144), so each question runs inside a GET Trigger,
+# which answers with a thrown 422 whose message carries the counts.
+#
+# The two probes assert PageLove's own answers, as recorded, and run live
+# only. The two cases after them ask the same questions of pagelike: it gives
+# PageLove's answer wherever PageLove gives one, and keeps its own where
+# PageLove answers with an error (docs/compat/decisions.md, 2027-01-02).
 defaults:
   area: sessel
   evidence: live-observed
@@ -15,14 +17,17 @@ cases:
   - id: sessel.probe-0102.root-in-trigger
     title: "Probe: does a sub-select match its receiver when the receiver is a document, a parsed fragment or an element?"
     feature: sub-select
+    status: live-divergence
     live: true
-    source: "probe 2027-01-02"
+    source: "harness/observations/live-2027-01-02-probe-root-trigger/sessel-probe-0102-root-in-trigger.json"
     notes: >-
       R-SESSEL-211, R-SESSEL-205, R-SESSEL-244. One Trigger per question, each on its own directory: a parsed
       fragment's root; the same markup through Element.fromString; a fragment wrapped in a bare div; a parsed full
       document; a stored document through Pagelove.GET and through a path source; a queried element; and what
-      `isa Document` says of a parsed fragment and of a stored document.
-    site:
+      `isa Document` says of a parsed fragment and of a stored document. pagelike answers all of them as PageLove
+      does but two, which sessel.subselect.root-in-trigger holds: it parses a full document, and it calls a stored
+      document a Document.
+    site: &rootq_site
       settings: {default_get: allow}
       rules:
         - {actor: "*", resource: "${P}/*", method: [GET, HEAD, PUT], action: Allow}
@@ -68,7 +73,8 @@ cases:
             <!DOCTYPE html>
             <html><body><p>q9</p></body></html>
     steps:
-      - name: install one answering trigger per directory
+      - &rootq_install
+        name: install one answering trigger per directory
         as: anonymous
         request:
           method: PUT
@@ -182,49 +188,52 @@ cases:
       - name: "parsed fragment root: .card, div, *, p, class"
         as: anonymous
         request: {method: GET, path: "${P}/q1/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q1 1,1,2,1,card(<|\s*$)'}
       - name: "the same markup through Element.fromString: .card, div, *, p, class"
         as: anonymous
         request: {method: GET, path: "${P}/q2/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q2 1,1,2,1,card(<|\s*$)'}
       - name: "a fragment wrapped in a bare div: div, .note, *, children"
         as: anonymous
         request: {method: GET, path: "${P}/q3/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q3 2,1,2,1(<|\s*$)'}
       - name: "parsed full document: html, .full, body, p"
         as: anonymous
         request: {method: GET, path: "${P}/q4/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 500, body_contains: "Document.parse() could not find an element in the provided HTML"}
       - name: "stored document through Pagelove.GET: html, .pr0102, *, h1"
         as: anonymous
         request: {method: GET, path: "${P}/q5/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q5 0,0,5,1(<|\s*$)'}
       - name: "stored document through a path source: html, .pr0102, *, h1"
         as: anonymous
         request: {method: GET, path: "${P}/q6/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q6 1,1,6,1(<|\s*$)'}
       - name: "a queried element: section, .s, *, li"
         as: anonymous
         request: {method: GET, path: "${P}/q7/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q7 0,0,2,2(<|\s*$)'}
       - name: "isa Document of a parsed fragment"
         as: anonymous
         request: {method: GET, path: "${P}/q8/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q8 false(<|\s*$)'}
       - name: "isa Document of a stored document"
         as: anonymous
         request: {method: GET, path: "${P}/q9/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS q9 false(<|\s*$)'}
   - id: sessel.probe-0102.root-boundary
     title: "Probe: where the root-matching rule stops (built with new, cloned, a child handle, several top-level elements, lists, from)"
     feature: sub-select
+    status: live-divergence
     live: true
-    source: "probe 2027-01-02"
+    source: "harness/observations/live-2027-01-02-probe-root-boundary/sessel-probe-0102-root-boundary.json"
     notes: >-
       Follows sessel.probe-0102.root-in-trigger, where PageLove matched the root of Document.parse and
       Element.fromString values and of nothing read from storage. These ask whether the rule is "parsed from a
-      string" or "any constructed root", and what the neighbouring forms do.
-    site:
+      string" or "any constructed root" (it is any: new and .clone() too), and what the neighbouring forms do.
+      PageLove answers five of them with an error and keeps only the first of several parsed elements; there
+      pagelike keeps its own answers, which sessel.subselect.root-boundary holds.
+    site: &rootb_site
       settings: {default_get: allow}
       rules:
         - {actor: "*", resource: "${P}/*", method: [GET, HEAD, PUT], action: Allow}
@@ -278,7 +287,8 @@ cases:
             <!DOCTYPE html>
             <html><body><p>b12</p></body></html>
     steps:
-      - name: install one answering trigger per directory
+      - &rootb_install
+        name: install one answering trigger per directory
         as: anonymous
         request:
           method: PUT
@@ -426,48 +436,157 @@ cases:
       - name: "a tree built with new: .card, div, *, p"
         as: anonymous
         request: {method: GET, path: "${P}/b1/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS b1 1,1,2,1(<|\s*$)'}
       - name: "a clone of a parsed fragment: .card, *, p"
         as: anonymous
         request: {method: GET, path: "${P}/b2/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS b2 1,2,1(<|\s*$)'}
       - name: "a child handle inside a parsed tree: .x, p, *, b"
         as: anonymous
         request: {method: GET, path: "${P}/b3/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 500, body_contains: "requires Element, Instance, or List, got element"}
       - name: "several top-level elements: p, .a, *, body, children"
         as: anonymous
         request: {method: GET, path: "${P}/b4/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS b4 1,1,1,0,0(<|\s*$)'}
       - name: "a leading child combinator on a parsed root: > p, > div"
         as: anonymous
         request: {method: GET, path: "${P}/b5/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 500, body_contains: "EmptySelector"}
       - name: ":root on a parsed root"
         as: anonymous
         request: {method: GET, path: "${P}/b6/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS b6 1(<|\s*$)'}
       - name: "the result of a sub-select that matched the root, searched again: .card, p"
         as: anonymous
         request: {method: GET, path: "${P}/b7/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS b7 0,1(<|\s*$)'}
       - name: "a list holding a parsed root: .card, p"
         as: anonymous
         request: {method: GET, path: "${P}/b8/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS b8 1,1(<|\s*$)'}
       - name: "a parsed root as a from source: .card, p"
         as: anonymous
         request: {method: GET, path: "${P}/b9/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 500, body_contains: "a from source must be a string or a list of strings"}
       - name: "the parent of a parsed root"
         as: anonymous
         request: {method: GET, path: "${P}/b10/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 422, body_matches: 'ANS b10 true(<|\s*$)'}
       - name: "replaceWith on a parsed root"
         as: anonymous
         request: {method: GET, path: "${P}/b11/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 500, body_contains: "replaceWith() requires a child element with a parent reference"}
       - name: "a single top-level element with text beside it: p, *, children"
         as: anonymous
         request: {method: GET, path: "${P}/b12/doc.html"}
-        expect: {status: [200, 422, 500]}
+        expect: {status: 500, body_contains: "Document.parse() could not find an element in the provided HTML"}
+  - id: sessel.subselect.root-in-trigger
+    title: "A selector run on the top of a built tree matches it; on anything read from storage it matches below it only"
+    feature: sub-select
+    live: false
+    source: "harness/observations/live-2027-01-02-probe-root-trigger/sessel-probe-0102-root-in-trigger.json"
+    notes: >-
+      R-SESSEL-211, R-SESSEL-244, R-SESSEL-245. The questions of sessel.probe-0102.root-in-trigger, asked of
+      pagelike. Seven answers are PageLove's own. The other two are pagelike's, kept on purpose and said in the
+      step's name (docs/compat/decisions.md, 2027-01-02); the probe holds what PageLove answers there.
+    site: *rootq_site
+    steps:
+      - *rootq_install
+      - name: "parsed fragment root: .card, div, *, p, class"
+        as: anonymous
+        request: {method: GET, path: "${P}/q1/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q1 1,1,2,1,card(<|\s*$)'}
+      - name: "the same markup through Element.fromString: .card, div, *, p, class"
+        as: anonymous
+        request: {method: GET, path: "${P}/q2/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q2 1,1,2,1,card(<|\s*$)'}
+      - name: "a fragment wrapped in a bare div: div, .note, *, children"
+        as: anonymous
+        request: {method: GET, path: "${P}/q3/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q3 2,1,2,1(<|\s*$)'}
+      - name: "parsed full document: html, .full, body, p (PageLove refuses a full document; pagelike parses it, and its root is the top of its tree)"
+        as: anonymous
+        request: {method: GET, path: "${P}/q4/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q4 1,1,1,1(<|\s*$)'}
+      - name: "stored document through Pagelove.GET: html, .pr0102, *, h1"
+        as: anonymous
+        request: {method: GET, path: "${P}/q5/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q5 0,0,5,1(<|\s*$)'}
+      - name: "stored document through a path source: html, .pr0102, *, h1"
+        as: anonymous
+        request: {method: GET, path: "${P}/q6/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q6 1,1,6,1(<|\s*$)'}
+      - name: "a queried element: section, .s, *, li"
+        as: anonymous
+        request: {method: GET, path: "${P}/q7/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q7 0,0,2,2(<|\s*$)'}
+      - name: "isa Document of a parsed fragment"
+        as: anonymous
+        request: {method: GET, path: "${P}/q8/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q8 false(<|\s*$)'}
+      - name: "isa Document of a stored document (PageLove says false; pagelike has called a stored document a Document since R-SESSEL-245)"
+        as: anonymous
+        request: {method: GET, path: "${P}/q9/doc.html"}
+        expect: {status: 422, body_matches: 'ANS q9 true(<|\s*$)'}
+  - id: sessel.subselect.root-boundary
+    title: "Where the root-matching rule stops: new and clone are in; a handle inside a tree, a selector's result and a holder of several elements are out"
+    feature: sub-select
+    live: false
+    source: "harness/observations/live-2027-01-02-probe-root-boundary/sessel-probe-0102-root-boundary.json"
+    notes: >-
+      R-SESSEL-211, R-SESSEL-205, R-SESSEL-244. The questions of sessel.probe-0102.root-boundary, asked of
+      pagelike. Seven answers are PageLove's own (replaceWith on a root is refused by both, each in its own
+      words). The other five are pagelike's, kept on purpose and said in the step's name
+      (docs/compat/decisions.md, 2027-01-02); the probe holds what PageLove answers there.
+    site: *rootb_site
+    steps:
+      - *rootb_install
+      - name: "a tree built with new: .card, div, *, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b1/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b1 1,1,2,1(<|\s*$)'}
+      - name: "a clone of a parsed fragment: .card, *, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b2/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b2 1,2,1(<|\s*$)'}
+      - name: "a child handle inside a parsed tree: .x, p, *, b (PageLove refuses a sub-select on a handle from children(); pagelike searches below it)"
+        as: anonymous
+        request: {method: GET, path: "${P}/b3/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b3 0,0,1,1(<|\s*$)'}
+      - name: "several top-level elements: p, .a, *, body, children (PageLove keeps the first element only; pagelike keeps them all, and what holds them matches nothing)"
+        as: anonymous
+        request: {method: GET, path: "${P}/b4/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b4 2,1,2,0,2(<|\s*$)'}
+      - name: "a leading child combinator on a parsed root: > p, > div (PageLove refuses a selector that starts with a combinator; pagelike reads it from the receiver)"
+        as: anonymous
+        request: {method: GET, path: "${P}/b5/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b5 1,0(<|\s*$)'}
+      - name: ":root on a parsed root"
+        as: anonymous
+        request: {method: GET, path: "${P}/b6/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b6 1(<|\s*$)'}
+      - name: "the result of a sub-select that matched the root, searched again: .card, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b7/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b7 0,1(<|\s*$)'}
+      - name: "a list holding a parsed root: .card, p"
+        as: anonymous
+        request: {method: GET, path: "${P}/b8/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b8 1,1(<|\s*$)'}
+      - name: "a parsed root as a from source: .card, p (PageLove refuses an element as a from source; pagelike reads it as the sub-select (R-SESSEL-205))"
+        as: anonymous
+        request: {method: GET, path: "${P}/b9/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b9 1,1(<|\s*$)'}
+      - name: "the parent of a parsed root"
+        as: anonymous
+        request: {method: GET, path: "${P}/b10/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b10 true(<|\s*$)'}
+      - name: "replaceWith on a parsed root"
+        as: anonymous
+        request: {method: GET, path: "${P}/b11/doc.html"}
+        expect: {status: 500, body_contains: "replaceWith(): the element has no parent"}
+      - name: "a single top-level element with text beside it: p, *, children (PageLove refuses text before the element; pagelike keeps both)"
+        as: anonymous
+        request: {method: GET, path: "${P}/b12/doc.html"}
+        expect: {status: 422, body_matches: 'ANS b12 1,1,1(<|\s*$)'}

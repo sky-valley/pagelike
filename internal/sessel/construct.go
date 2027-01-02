@@ -167,7 +167,7 @@ func (ev *evaluator) buildElement(x *newNode, sc *scope) (Value, error) {
 			}
 		}
 	}
-	el := &Element{Node: n, Mutable: true}
+	el := &Element{Node: n, Mutable: true, built: true}
 	if err := ev.r.alloc(128); err != nil {
 		return nil, err
 	}

@@ -456,3 +456,51 @@ five cases on a disposable host, observations in
   (permissions C7). The current docs define only `Group`, and the ATS adds
   the table only "in case the platform picks up this schema". The apps spec
   now agrees (C-10, ACC-AT-4b).
+
+## LO-17 (2027-01-02) Which element a sub-select reaches
+
+Probes: `harness/cases/sessel/root-select-probes.yaml`; two runs of one case
+each on a disposable host, observations in
+`harness/observations/live-2027-01-02-probe-root-trigger/` and
+`harness/observations/live-2027-01-02-probe-root-boundary/`. Each question is
+a GET Trigger that throws a 422 whose message carries its counts, since
+PageLove serves a Sessel QUERY to no outside caller (R-PROTO-144).
+
+The question: R-SESSEL-211 said "the receiver itself never matches", which
+the documentation does not say (a sub-select "runs a CSS selector against an
+element's subtree") and no earlier run had asked at a root.
+
+- **The top of a built tree matches itself.** With
+  `<div class='card'><p>Hello</p></div>`, the counts of `.card`, `div`, `*`,
+  `p` are `1,1,2,1` for `Document.parse`, for `Element.fromString`, and for
+  `new div.card { new p { "Hello" } }`; a `.clone()` of the parsed value gives
+  `.card` 1 and `*` 2; `:root` on the parsed value is 1; a list holding it
+  gives `.card` 1.
+- **Nothing else does.** A stored document from `Pagelove.GET`: `html` 0,
+  its class 0, `*` 5 of its 6 elements. A queried `section`: `section` 0.
+  The element a sub-select found, though it is that same root: `.card` 0,
+  `p` 1. (A path source, `${ html } from "/doc.html"`, matches the root as
+  before: 1, and `*` 6.)
+- **A parsed fragment is no Document**: `isa Document` is `false`, its
+  `.parent()` is `null`, and `replaceWith` on it fails ("requires a child
+  element with a parent reference"). `Pagelove.GET(path) isa Document` is
+  `false` as well.
+- **`Document.parse` takes one element.** Given `<p class='a'>a</p><p>b</p>`
+  it returns the first `p` and drops the second without a word (`p` 1,
+  `children` 0). Given a full document, or `hello <p>…</p>`, it fails with a
+  500 TriggerError, "Document.parse() could not find an element in the
+  provided HTML".
+- **Three forms are refused** with a 500 TriggerError: a sub-select on a
+  handle from `.children()` ("sub-select .${} requires Element, Instance, or
+  List, got element"), a selector that starts with a combinator (`> p`:
+  "EmptySelector"), and an element as a `from` source ("a from source must
+  be a string or a list of strings").
+- **pagelike:** adopted the rule (R-SESSEL-211); up to v0.7.0 it matched
+  descendants only, so a parsed `<li>` searched for `li` held nothing. Kept,
+  where PageLove fails or drops input: several parsed elements under a
+  `<body>` that matches nothing, a parsed full document (whose root is the
+  top of its tree), text beside the element, and the three refused forms,
+  each read by the same rule. Kept too: a stored document is a Document
+  (R-SESSEL-245). `sessel.subselect.root-in-trigger` and
+  `sessel.subselect.root-boundary` hold pagelike's answers and the two
+  probes PageLove's (decision D-7).

@@ -212,6 +212,8 @@ only with `--target live`, where they assert what PageLove does.
 | `authz.multimatch.single-read-first-match-denied.live` | The denied first match served | `authz.multimatch.single-read-first-match-denied` | keep-documented-security |
 | `authz.selector.selector-deny-overrides-resource-allow-same-tier.live` | The write goes through | `authz.selector.selector-deny-overrides-resource-allow-same-tier` | keep-documented-security |
 | `protocol.query-dav.sessel-served.live` | 415 to a `text/sessel` QUERY on the authoring plane | `protocol.query-dav.sessel-served` | D-4 |
+| `sessel.probe-0102.root-in-trigger` | 500 for a parsed full document; `Pagelove.GET(path) isa Document` is `false` | `sessel.subselect.root-in-trigger` | D-7 |
+| `sessel.probe-0102.root-boundary` | The first of several parsed elements only; 500 for text before the element, a sub-select on a `.children()` handle, a leading combinator and an element `from` source | `sessel.subselect.root-boundary` | D-7 |
 
 All 14 passed against live on 2026-09-29. Four of the nine
 keep-documented-security cases share one root cause: PageLove does not let a
@@ -399,3 +401,32 @@ per-area specs under `docs/spec/` keep their own contradiction tables.
   `toLocaleString` has the documented shape but its own text; a
   constructor called without `new` always throws, as the standard says.
   None stores a wrong value. Not yet observed live.
+
+### D-7 (2027-01-02) A sub-select reaches the top of a built tree
+
+- Claims: R-SESSEL-211 had a sub-select match its receiver's descendants
+  only, an inference from "subtree". Live 2027-01-02 (LO-17), PageLove
+  matches the receiver too when it is the top of a tree the program built
+  (parsed, `fromString`, `new`, cloned), and never for a stored document, a
+  queried element or a selector's result. A proposed change had gone
+  further: it made a parsed fragment a Document, matched a stored
+  document's root in a sub-select, and let a parsed root be replaced, none
+  of which PageLove does.
+- Decision: adopt-live, exactly as observed. The rule is one test on the
+  receiver: it is the value `new tag`, `Document.parse`,
+  `Element.fromString` or `.clone()` returned, and it has no parent
+  element. Instances of a schema class, and elements a read resolver or
+  server JavaScript hands to Sessel, were not asked about and stay as they
+  were.
+- Kept (keep-standard) where PageLove fails or loses input, each answered
+  by the same rule: `Document.parse` of several elements (all kept, under a
+  `<body>` that matches nothing; PageLove keeps the first only), of a full
+  document and of text beside the element (PageLove: 500); a sub-select on
+  a handle from `.children()`, a selector that starts with a combinator,
+  and an element as a `from` source (PageLove: 500). `Pagelove.GET(path)
+  isa Document` stays `true` (PageLove: `false`), as the type's
+  documentation reads.
+- Cases: `sessel.subselect.root-in-trigger` and
+  `sessel.subselect.root-boundary` hold pagelike's answers; the probes
+  `sessel.probe-0102.root-in-trigger` and `sessel.probe-0102.root-boundary`
+  are their live-divergence siblings and hold PageLove's.
