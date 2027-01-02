@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/sky-valley/pagelike/internal/dom"
 	"github.com/sky-valley/pagelike/internal/store"
 )
 
@@ -272,6 +275,223 @@ func Import(ctx context.Context, s *Site, dir string, opt ImportOptions) (*Manif
 		}
 	})
 	return &m, err
+}
+
+// ImportRaw loads a plain directory of files (HTML, CSS, JS, images, etc.)
+// directly into an empty site in one transaction, without requiring a
+// pagelike-export.json manifest. Every imported file is stored as both live
+// and authored baseline, with HTML normalized through internal/dom and
+// Content-Type inferred from the file extension just like WebDAV PUT.
+//
+// Dotfiles and dot-prefixed directories (such as .git, .DS_Store, .pagelove)
+// are skipped. Symlinks and non-regular files are rejected so raw imports
+// cannot escape the source directory.
+func ImportRaw(ctx context.Context, s *Site, dir string) (*Manifest, error) {
+	cleanDir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(cleanDir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("import source %q is not a directory", dir)
+	}
+	existing, err := s.Store.List(ctx, "/", false)
+	if err != nil {
+		return nil, err
+	}
+	if len(existing) > 0 {
+		return nil, errors.New("import target site is not empty")
+	}
+
+	type rawEntry struct {
+		docPath string
+		rel     string
+		full    string
+	}
+	var entries []rawEntry
+	var seenDirs []string
+	maxBytes := s.Settings().MaxBodyBytes
+	rootPrefix := cleanDir + string(filepath.Separator)
+
+	err = filepath.WalkDir(cleanDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if p == cleanDir {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		cleaned := filepath.Clean(p)
+		if !strings.HasPrefix(cleaned, rootPrefix) {
+			return fmt.Errorf("path %q escapes the import directory", p)
+		}
+		rel, err := filepath.Rel(cleanDir, cleaned)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		if slashRel == "." || slashRel == ".." || strings.HasPrefix(slashRel, "../") || strings.ContainsAny(slashRel, "\\\x00\r\n") {
+			return fmt.Errorf("bad path %q in import directory", slashRel)
+		}
+		for _, seg := range strings.Split(slashRel, "/") {
+			if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+				return fmt.Errorf("bad path %q in import directory", slashRel)
+			}
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to import symlink %q", slashRel)
+		}
+		if d.IsDir() {
+			seenDirs = append(seenDirs, "/"+slashRel+"/")
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("refusing to import non-regular file %q", slashRel)
+		}
+		if maxBytes > 0 {
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if fi.Size() > maxBytes {
+				return fmt.Errorf("file %q exceeds max body size (%d > %d)", slashRel, fi.Size(), maxBytes)
+			}
+		}
+		entries = append(entries, rawEntry{
+			docPath: "/" + slashRel,
+			rel:     slashRel,
+			full:    cleaned,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sort.Slice(entries, func(i, j int) bool { return entries[i].docPath < entries[j].docPath })
+	sort.Strings(seenDirs)
+
+	// Record only leaf empty directories; non-empty directories are implicit
+	// in their documents' paths.
+	var emptyDirs []string
+	for _, dp := range seenDirs {
+		hasChild := false
+		for _, e := range entries {
+			if strings.HasPrefix(e.docPath, dp) {
+				hasChild = true
+				break
+			}
+		}
+		if !hasChild {
+			for _, other := range seenDirs {
+				if other != dp && strings.HasPrefix(other, dp) {
+					hasChild = true
+					break
+				}
+			}
+		}
+		if !hasChild {
+			emptyDirs = append(emptyDirs, dp)
+		}
+	}
+
+	s.WriteMu.Lock()
+	existing, err = s.Store.List(ctx, "/", false)
+	if err != nil {
+		s.WriteMu.Unlock()
+		return nil, err
+	}
+	if len(existing) > 0 {
+		s.WriteMu.Unlock()
+		return nil, errors.New("import target site is not empty")
+	}
+
+	type prepared struct {
+		doc store.Document
+		rel string
+	}
+	docs := make([]prepared, 0, len(entries))
+	for _, e := range entries {
+		body, err := os.ReadFile(e.full)
+		if err != nil {
+			s.WriteMu.Unlock()
+			return nil, err
+		}
+		if maxBytes > 0 && int64(len(body)) > maxBytes {
+			s.WriteMu.Unlock()
+			return nil, fmt.Errorf("file %q exceeds max body size (%d > %d)", e.rel, len(body), maxBytes)
+		}
+		ct := ResolveContentType(e.docPath, "")
+		d := store.Document{Path: e.docPath, ContentType: ct}
+		if IsMarkup(ct) {
+			if !IsXML(ct) {
+				if root, perr := dom.Parse(body); perr == nil {
+					body = dom.RenderStorage(root)
+				}
+			}
+			d.Body = body
+		} else {
+			sha, size, err := s.Store.WriteBlob(bytes.NewReader(body))
+			if err != nil {
+				s.WriteMu.Unlock()
+				return nil, err
+			}
+			d.BlobSHA, d.Size = sha, size
+		}
+		docs = append(docs, prepared{doc: d, rel: e.rel})
+	}
+
+	m := &Manifest{
+		Format:   ExportFormat,
+		Site:     s.Name,
+		State:    "authored",
+		Settings: portable(s.Settings()),
+		Dirs:     emptyDirs,
+	}
+	_, err = s.Store.Update(ctx, func(tx *store.Tx) error {
+		for _, p := range docs {
+			d := p.doc
+			stored, err := tx.Put(&d)
+			if err != nil {
+				return err
+			}
+			if err := tx.PutAuthored(stored); err != nil {
+				return err
+			}
+			m.Documents = append(m.Documents, ManifestDoc{
+				Path:        stored.Path,
+				ContentType: stored.ContentType,
+				Size:        stored.Size,
+				ETag:        stored.ETag,
+				File:        p.rel,
+			})
+		}
+		for _, dp := range emptyDirs {
+			if err := tx.MkDir(dp); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	s.WriteMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Index(ctx); err != nil {
+		return nil, err
+	}
+	m.Generation, _ = s.Store.Generation(ctx)
+	m.Version, _ = s.Store.AuthoredDigest(ctx)
+	return m, nil
 }
 
 // Fork creates dst as an independent remix of src: it copies src's authored
