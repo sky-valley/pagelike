@@ -681,3 +681,31 @@ func TestAgentAncestorRevocation(t *testing.T) {
 		t.Fatal("bad ancestor revocation")
 	}
 }
+
+func TestAgentKnockMethodNotAllowed(t *testing.T) {
+	p := agentPlane(t)
+	for _, tc := range []struct {
+		method, accept string
+		want           []string
+	}{
+		{"GET", "text/html", []string{"POST /-pagelike/agent/knock", "sub", "label", "purpose", "invite", "Accept: application/json"}},
+		{"GET", "application/json", []string{`"error":"MethodNotAllowed"`, `"error_description":"use POST /-pagelike/agent/knock`, "sub", "label", "purpose", "invite"}},
+		{"HEAD", "application/json", nil},
+		{"HEAD", "text/html", nil},
+	} {
+		r := p.do(tc.method, "t.localhost", "/-pagelike/agent/knock", "", map[string]string{"Accept": tc.accept})
+		body, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 405 || r.Header.Get("Allow") != "POST" {
+			t.Fatalf("%s (%s): status %d Allow %q body %s", tc.method, tc.accept, r.StatusCode, r.Header.Get("Allow"), body)
+		}
+		if tc.method == "HEAD" && len(body) != 0 {
+			t.Fatalf("HEAD returned body: %s", body)
+		}
+		for _, sub := range tc.want {
+			if !strings.Contains(string(body), sub) {
+				t.Fatalf("%s (%s): body %s missing %q", tc.method, tc.accept, body, sub)
+			}
+		}
+	}
+}
