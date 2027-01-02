@@ -193,3 +193,64 @@ func TestAgentCLI(t *testing.T) {
 		}
 	}
 }
+
+// The list is all a reviewer at a terminal reads before approving: it has
+// to say when a request asks to be an existing person, and when its empty
+// lists mean no limit at all.
+func TestKnockReviewSaysWhatIsAsked(t *testing.T) {
+	ctx, data := t.Context(), t.TempDir()
+	reg, err := site.NewRegistry(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	st, err := reg.Create(ctx, "test", site.Settings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Users.Upsert(ctx, identity.User{Sub: "alice"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	run := func(args ...string) error {
+		stdout.Reset()
+		stderr.Reset()
+		return cmdAgent(append(args, "--site", "test", "--data", data), &stdout, &stderr)
+	}
+	policy := identity.Admission{Mode: "open"}
+	narrow, err := st.Users.CreateKnock(ctx, policy, identity.KnockRequest{Sub: "runner", Methods: []string{"GET"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run("knock", "list"); err != nil || !strings.Contains(stdout.String(), "sub=runner\tsub_is_account=false\tunrestricted=false\t") || stderr.Len() != 0 {
+		t.Fatalf("a narrow request for a new name: %v\n%s\n%s", err, stdout.String(), stderr.String())
+	}
+	if err := run("knock", "deny", narrow.Knock.ID); err != nil {
+		t.Fatal(err)
+	}
+	wide, err := st.Users.CreateKnock(ctx, policy, identity.KnockRequest{Sub: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, digest := wide.Knock.ID, wide.Knock.ApprovalDigest()
+	if err := run("knock", "list"); err != nil || !strings.Contains(stdout.String(), "sub=alice\tsub_is_account=true\tunrestricted=true\t") {
+		t.Fatalf("a request for an account's name with no limit is listed as\n%s", stdout.String())
+	}
+	if warned := stderr.String(); strings.Count(warned, "warning: "+id) != 2 || !strings.Contains(warned, "existing account") || !strings.Contains(warned, "no limit") {
+		t.Fatalf("the list warns %q", warned)
+	}
+	err = run("knock", "approve", id, "--code", wide.UserCode, "--digest", digest)
+	if err == nil || !strings.Contains(err.Error(), "--sub alice") {
+		t.Fatalf("approving it as asked: %v", err)
+	}
+	if err := run("knock", "approve", id, "--code", wide.UserCode, "--digest", digest, "--sub", "alice-agent", "--methods", "GET"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := st.Users.PollKnock(ctx, id, wide.ContinuationToken)
+	if err != nil || out.Credential.Sub != "alice-agent" || len(out.Credential.Methods) != 1 {
+		t.Fatalf("approved under another name: %v", err)
+	}
+	if err := run("knock", "list"); err != nil || stderr.Len() != 0 {
+		t.Fatalf("a decided knock still warns: %v %q", err, stderr.String())
+	}
+}

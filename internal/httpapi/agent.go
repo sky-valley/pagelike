@@ -152,6 +152,10 @@ func (p *Public) agentError(w http.ResponseWriter, r *http.Request, rc *reqCtx, 
 		e = errdoc.New(429, "TooManyRequests", "agent rate, pending-knock, or delegation quota reached; retry after Retry-After")
 	case errors.Is(err, identity.ErrDigest):
 		e = errdoc.New(409, "Conflict", "approval_digest missing or does not match the current pending knock; refetch /-pagelike/agent/knocks and retry")
+	case errors.Is(err, identity.ErrSubTaken):
+		e = errdoc.New(409, "Conflict", "that sub is an existing account's name, and its holder would be that person to every rule that names them; send another sub, or as an operator send this sub yourself to allow it")
+	case errors.Is(err, identity.ErrDelegatedSub):
+		e = errdoc.New(400, "InvalidGrant", "%s", identity.ErrDelegatedSub.Error())
 	case errors.Is(err, identity.ErrGone):
 		e = errdoc.New(410, "Gone", "knock has expired or was already claimed")
 	case errors.Is(err, identity.ErrVersion):
@@ -217,7 +221,7 @@ func (p *Public) agentRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 		}
 		items := make([]agentItem, 0, len(ks))
 		for i := range ks {
-			items = append(items, knockItem(&ks[i]))
+			items = append(items, reviewItem(&ks[i]))
 		}
 		writeAgent(w, r, 200, "AgentKnock", true, items...)
 	case len(route) == 3 && route[0] == "knocks" && r.Method == "POST" && (operator || explicit && by.Delegator && route[2] == "approve"):
@@ -232,7 +236,7 @@ func (p *Public) agentRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 	return nil
 }
 
-const knockMethodHint = "use POST /-pagelike/agent/knock with JSON or form fields: sub, label, purpose, optional invite, roles, resources, methods (send Accept: application/json for JSON responses)"
+const knockMethodHint = "use POST /-pagelike/agent/knock with JSON or form fields: sub, label, purpose, optional invite, roles, resources, methods; for delegated invites omit sub and use label (send Accept: application/json for JSON responses)"
 
 func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx, route []string, a identity.Admission) error {
 	ctx, u := r.Context(), rc.site.Users
@@ -332,11 +336,11 @@ func decideAgentKnock(w http.ResponseWriter, r *http.Request, rc *reqCtx, route 
 		return sql.ErrNoRows
 	}
 	w.Header().Set("ETag", knockTag(k))
-	writeAgent(w, r, 200, "AgentKnock", false, knockItem(k))
+	writeAgent(w, r, 200, "AgentKnock", false, reviewItem(k))
 	return nil
 }
 
-const inviteGrantHint = "invalid invite request; accepted fields: sub, requested_sub, roles, resources, methods, ttl, worker_ttl, invite_ttl, uses, max_depth, max_active_children, max_invites_hour, label (grants cannot exceed caller scope or TTL limits)"
+const inviteGrantHint = "invalid invite request; accepted fields: sub, requested_sub, roles, resources, methods, ttl, worker_ttl, invite_ttl, uses, max_depth, max_active_children, max_invites_hour, label; delegators omit sub and use label (grants cannot exceed caller scope or TTL limits)"
 
 func inviteGrantErr(err error) error {
 	if errors.Is(err, identity.ErrGrant) {
@@ -455,6 +459,16 @@ func knockItem(k *identity.Knock) agentItem {
 	if k.CredentialID != "" {
 		v["credential_id"] = k.CredentialID
 	}
+	return v
+}
+
+// reviewItem is a knock as its reviewer reads it, with what they must not
+// miss: empty lists ask for no limit, and an account's name asks to be that
+// person. The requester's own view (knockItem) says neither, so a knock
+// cannot be used to ask which names are accounts.
+func reviewItem(k *identity.Knock) agentItem {
+	v := knockItem(k)
+	v["unrestricted"], v["sub_is_account"] = k.Grant.Unrestricted(), k.AccountName
 	return v
 }
 

@@ -21,6 +21,11 @@ var (
 	ErrCode           = errors.New("identity: invalid pairing code")
 	ErrDigest         = errors.New("identity: approval digest mismatch")
 	ErrGone           = errors.New("identity: knock expired or claimed")
+	ErrDelegatedSub   = errors.New("identity: delegated credentials receive a server-assigned ag_<id> sub; omit sub and pass label for a display name and use roles for AuthorizationRules")
+	// ErrSubTaken: the name is a local account's, and whoever carries it has
+	// what the site's rules give that person. Only an operator who names it
+	// themselves gives it to an agent.
+	ErrSubTaken = errors.New("identity: that name is an existing account's; an operator may approve it by naming the sub themselves")
 )
 
 // Admission contains only site policy. Never populate it from a request.
@@ -156,6 +161,13 @@ func (a Admission) constrain(ctx context.Context, tx *sql.Tx, now time.Time, by 
 	return nil
 }
 
+// accountName reports whether sub is a local account's name.
+func accountName(ctx context.Context, tx *sql.Tx, sub string) (bool, error) {
+	var taken bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE sub=?)`, sub).Scan(&taken)
+	return taken, err
+}
+
 func (a Admission) subset(roles, resources, methods []string, g CredentialOptions) bool {
 	if len(roles) > 0 {
 		for _, r := range g.Roles {
@@ -226,6 +238,9 @@ func scanInvite(row interface{ Scan(...any) error }) (*Invite, error) {
 }
 
 func (u *Users) CreateInvite(ctx context.Context, a Admission, by Approver, g CredentialOptions, uses int, ttl time.Duration) (*Invite, string, error) {
+	if by.Delegator && g.Sub != "" {
+		return nil, "", ErrDelegatedSub
+	}
 	if uses == 0 {
 		uses = 1
 	}
@@ -271,7 +286,7 @@ func (u *Users) CreateInvite(ctx context.Context, a Admission, by Approver, g Cr
 }
 
 func (u *Users) ListInvites(ctx context.Context) ([]Invite, error) {
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
 		return nil, err
 	}
 	rows, err := u.DB.QueryContext(ctx, `SELECT `+inviteColumns+` FROM agent_invites ORDER BY created_ms,id`)
@@ -302,14 +317,26 @@ func redeemInvite(ctx context.Context, tx *sql.Tx, now time.Time, a Admission, i
 		return nil, err
 	}
 	g := v.Grant
-	if in.Sub != "" {
-		if g.Sub != "" && g.Sub != in.Sub {
+	switch {
+	case g.ParentCredID != "":
+		if in.Sub != "" {
+			return nil, ErrDelegatedSub
+		}
+	case g.Sub != "":
+		if in.Sub != "" && g.Sub != in.Sub {
+			return nil, ErrAdmission
+		}
+	default:
+		// Only the holder of an open operator invite chooses a name.
+		if err := ValidateSub(in.Sub); err != nil {
+			return nil, err
+		}
+		if taken, err := accountName(ctx, tx, in.Sub); err != nil {
+			return nil, err
+		} else if taken {
 			return nil, ErrAdmission
 		}
 		g.Sub = in.Sub
-	}
-	if err := ValidateSub(g.Sub); err != nil {
-		return nil, err
 	}
 	if in.Label != "" {
 		g.Label = in.Label

@@ -240,6 +240,7 @@ func TestAgentDiscovery(t *testing.T) {
 
 func TestAgentDisabledKnockDiscovery(t *testing.T) {
 	p := agentPlane(t)
+	p.agent(identity.CredentialOptions{Sub: "worker"})
 	if err := p.s.UpdateSettings(t.Context(), func(s *site.Settings) {
 		s.AgentAuth.KnockMode = "open"
 		s.AgentAuth.AllowBearerKnock = false
@@ -549,6 +550,47 @@ func TestAgentInviteSubject(t *testing.T) {
 	p.agentCall("POST", "knock", "", "", `{"invite":"`+token+`","sub":"worker"}`, 201)
 }
 
+// The reviewer rule predates the account. Neither a requested name nor
+// a display label can confer its authority on a delegated credential.
+func TestProofDelegatedName(t *testing.T) {
+	p := newPlane(t, site.Settings{DefaultGet: "deny"})
+	p.mode("invite-only")
+	p.author("/rules.html", `<html><body><div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+<meta itemprop="actor" content="reviewer"><meta itemprop="resource" content="/work/verdict.html">
+<meta itemprop="method" content="PUT"><meta itemprop="action" content="allow"></div></body></html>`)
+	put := func(auth string, want int) {
+		t.Helper()
+		r := p.do("PUT", "t.localhost", "/work/verdict.html", "<p>approved</p>", map[string]string{"Authorization": auth, "Content-Type": "text/html"})
+		privateResponse(t, r, want)
+		r.Body.Close()
+	}
+	leader, _ := p.agent(identity.CredentialOptions{Sub: "leader", DepthRemaining: 1, MaxActiveChildren: 2, MaxInvitesHour: 2})
+	reject := func(path, auth, body string) {
+		t.Helper()
+		v, _ := p.agentCall("POST", path, auth, "", body, 400)
+		if v["error"] != "InvalidGrant" || v["error_description"] != identity.ErrDelegatedSub.Error() {
+			t.Fatalf("missing naming guidance: %v", v)
+		}
+	}
+	reject("invites", leader, `{"sub":"reviewer"}`)
+	v, _ := p.agentCall("POST", "invites", leader, "", "{}", 201)
+	invite := v["invite_token"].(string)
+	reject("knock", "", `{"invite":"`+invite+`","sub":"reviewer"}`)
+	child, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+invite+`"}`, 201)
+	if sub := child["sub"].(string); sub != "ag_"+child["id"].(string) || len(sub) != 35 {
+		t.Fatalf("unexpected child name %q", sub)
+	}
+	put("Bearer "+child["access_token"].(string), 403)
+	v, _ = p.agentCall("POST", "invites", leader, "", `{"label":"reviewer"}`, 201)
+	labeled, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+v["invite_token"].(string)+`"}`, 201)
+	if labeled["label"] != "reviewer" || labeled["sub"] == child["sub"] {
+		t.Fatal("expected a separate child with the requested label")
+	}
+	put("Bearer "+labeled["access_token"].(string), 403)
+	reviewer, _ := p.agent(identity.CredentialOptions{Sub: "reviewer"})
+	put(reviewer, 201)
+}
+
 func TestAgentDelegationHTTP(t *testing.T) {
 	p := agentPlane(t)
 	p.mode("invite-only")
@@ -561,11 +603,11 @@ func TestAgentDelegationHTTP(t *testing.T) {
 	}
 	one, two := mintInvite(), mintInvite()
 	redeem := func(token string, want int) map[string]any {
-		v, _ := p.agentCall("POST", "knock", "", "", `{"sub":"child","invite":"`+token+`","roles":["admin"]}`, want)
+		v, _ := p.agentCall("POST", "knock", "", "", `{"label":"child","invite":"`+token+`","roles":["admin"]}`, want)
 		return v
 	}
 	c := redeem(one, 201)
-	if c["sponsor"] != "owner" || c["parent_cred_id"] != id || c["delegated_by"] != "leader" || c["roles"].([]any)[0] != "reader" {
+	if c["sub"] != "ag_"+c["id"].(string) || c["sponsor"] != "owner" || c["parent_cred_id"] != id || c["delegated_by"] != "leader" || c["roles"].([]any)[0] != "reader" {
 		t.Fatal("lost provenance or scope")
 	}
 	worker := "Bearer " + c["access_token"].(string)
@@ -667,7 +709,7 @@ func TestAgentAncestorRevocation(t *testing.T) {
 	root, id := p.agent(identity.CredentialOptions{Sub: "lead", DepthRemaining: 2, MaxActiveChildren: 2, MaxInvitesHour: 2, Methods: []string{"GET"}})
 	issue := func(parent string) map[string]any {
 		v, _ := p.agentCall("POST", "invites", parent, "", `{"methods":["GET"],"invite_ttl":"5m"}`, 201)
-		c, _ := p.agentCall("POST", "knock", "", "", `{"sub":"worker","invite":"`+v["invite_token"].(string)+`"}`, 201)
+		c, _ := p.agentCall("POST", "knock", "", "", `{"label":"worker","invite":"`+v["invite_token"].(string)+`"}`, 201)
 		return c
 	}
 	middle := issue(root)

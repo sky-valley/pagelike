@@ -940,8 +940,8 @@ finalize(result, method, isSSE):
 - **Cases:** `authz.actor.401-vs-403`, `authz.error.403-for-authenticated`.
 
 ### R-PERM-55 — The 401 document
-- **pagelike extension.** A standalone site holding an agent credential
-  adds a Bearer challenge with `resource_metadata` (RFC 9728 §5.1), a link
+- **pagelike extension.** A standalone site accepting knocks or holding an
+  agent credential adds a Bearer challenge with `resource_metadata` (RFC 9728 §5.1), a link
   to `/.well-known/oauth-protected-resource`, `Vary: Authorization` and
   `Cache-Control: private, no-store` (`authz.agent.discovery`). Other sites
   retain the ordinary document path and the refusal below (`authz.agent.quiet`).
@@ -1539,8 +1539,16 @@ This is a pagelike extension. It uses the pairing pattern of RFC 8628,
 the continuation model of RFC 9635 and protected resource discovery from
 RFC 9728. The local cases are `authz.agent.discovery`, `authz.agent.bearer`,
 `authz.agent.directory`, `authz.agent.stream`, `authz.agent.knock`,
-`authz.agent.disabled`, `authz.agent.admission`, `authz.agent.authority` and
-`authz.agent.delegation`.
+`authz.agent.disabled`, `authz.agent.admission`, `authz.agent.authority`,
+`authz.agent.delegation`, `authz.agent.invite-inherit`, `authz.agent.quiet`,
+`authz.agent.account-name` and `authz.agent.other-authorization`.
+
+A standalone site advertises agent sign-in when its effective knock mode
+is open or invite-only, or it holds a credential. Revoked and expired rows
+count until pruning after the 24-hour grace period. They cannot authenticate.
+On other sites the metadata path belongs to the site and a refusal carries
+no challenge. Managed hosts use platform identity and never advertise
+agent sign-in.
 
 The default mode is `closed`. Set `pagelike agent config --site NAME
 --knock-mode open` to accept requests or choose `invite-only` to require
@@ -1565,7 +1573,11 @@ For bearer admission use the following steps.
    pairing code over a trusted channel. Keep the continuation token private.
 2. Review the subject and requested authority with GET `knocks` or
    `pagelike knock list --site NAME`. Treat requester-supplied fields as
-   untrusted data. Verify the request and code independently. POST
+   untrusted data. The reviewer's view, and only theirs, says two things
+   the lists alone do not: `unrestricted` is true when the request names no
+   roles, resources or methods, which asks for everything the site's rules
+   give its name, and `sub_is_account` is true when the name asked for is an
+   existing local account's. Verify the request and code independently. POST
    `knocks/ID/approve` with the item's ETag in `If-Match`, the `user_code`,
    the reviewed item's `approval_digest` and any narrowed grant. Omitted
    scope fields retain the request. A missing or mismatched digest returns
@@ -1578,6 +1590,22 @@ For bearer admission use the following steps.
    Honor `Retry-After` on 202. Approval returns a single 200 with the new
    access token. Denial returns 403. Expiry or a second claim returns 410.
    Losing a successful response requires a new request.
+
+R-PERM-SUBJECT (pagelike extension, 2027-01-02). Rules can grant rights
+to a subject even before an account exists (R-PERM-11, R-PERM-13).
+Approval as requested for an existing account returns 409 and leaves the
+knock pending. An operator can explicitly grant that `sub` (CLI `--sub`)
+or choose another. An open operator invite refuses an account name with
+the same 403 as any refused invite. Only the reviewer sees account status.
+
+Delegated credentials always receive `ag_<id>`, using the full 32 hex
+digits of the random credential ID. The `ag_` prefix is reserved regardless
+of case. A delegator supplying `sub` on an invite or approval, or a holder
+supplying it on delegated redemption, gets 400 `InvalidGrant`. A pending
+knock's digest still covers the original requested subject. Delegated
+approval leaves the subject empty until claim. Use roles in authorization
+rules and `label` only for display. See `authz.agent.account-name` and
+`authz.agent.delegation`.
 
 R-PERM-APPROVAL (documented, pagelike extension, 2027-01-02). Every
 `AgentKnock` exposes `approval_digest` in JSON and Microdata. Approval
@@ -1594,11 +1622,13 @@ change if the reviewer narrows the request.
 POST `invites` creates a one-time invite by default. Set `uses` up to 10,
 `invite_ttl` up to one hour (default 15 minutes) and `worker_ttl` up to
 the child limit (default worker lifetime four hours, ceiling 24 hours).
-Set `sub` to bind an invite to a specific actor. Without it, the holder
+Operators can set `sub` to bind an invite to a specific actor. Without it, the holder
 chooses the subject, which can affect subject-based authorization rules.
 POST `knock` with `invite` to receive the fixed grant immediately.
 A bound invite supplies an omitted `sub` and rejects a different one
-with 403. An unbound invite requires a valid `sub` (400 if missing).
+with 403. An unbound operator invite requires a valid `sub` (400 if missing).
+Delegated invites inherit omitted roles, resources and methods from the
+parent. Explicit lists must stay within the parent's grant.
 The invite token and the resulting access token are each returned once.
 
 Management requires an authenticated member or named user matched by
@@ -1617,6 +1647,7 @@ and defaults to cascading for delegators unless `?cascade=false` is given.
 
 The server keeps credentials, knocks, invites and issuance timestamps
 in private site tables outside the document index and portable
-exports. Imports reset admission to `closed`. Only the token hashes and
+exports. The tables are created on the first credential, knock or invite.
+Imports reset admission to `closed`. Only the token hashes and
 short credential or invite prefixes persist. The bearer grant intersects
 document authorization on every request.
