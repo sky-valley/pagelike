@@ -92,7 +92,7 @@ roles to OpenID users whose provider has no roles claim.
 ## Sessions
 
 Every visitor gets a session cookie on first contact (`__Host-session` on
-HTTPS and `*.localhost`, `pagelike_session` on plain HTTP; `HttpOnly`,
+HTTPS, `pagelike_session` on plain HTTP; `HttpOnly`,
 `Path=/`, no `Domain`, `SameSite=Lax`; `--cookies partitioned` switches to
 `SameSite=None; Secure; Partitioned` for sites embedded in other sites' frames).
 Anonymous sessions are not stored; they key transient content and SSE echo
