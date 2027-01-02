@@ -26,9 +26,11 @@ type Knock struct {
 	Grant                                                  CredentialOptions
 	Version                                                int
 	CreatedMS, ExpiresMS, DecidedMS, ClaimedMS             int64
-	// AccountName: the name asked for is a local account's. Read with the
-	// knock for its reviewer, never told to the requester.
+	// AccountName: the name asked for is a local account's. AgentName: it is
+	// held by an active agent credential. Read with the knock for its
+	// reviewer, never told to the requester.
 	AccountName bool
+	AgentName   bool
 }
 
 // Unrestricted reports a grant with no ceiling of its own: its holder may
@@ -174,7 +176,8 @@ func (u *Users) CreateKnock(ctx context.Context, a Admission, in KnockRequest) (
 const knockColumns = `id,version,status,sub,label,message,roles,resources,methods,sponsor,parent_cred_id,issuer_id,
  worker_ttl_ms,depth_remaining,max_active_children,max_invites_hour,created_ms,expires_ms,
  coalesce(decided_ms,0),coalesce(decided_by,''),coalesce(claimed_ms,0),coalesce(credential_id,''),auth_kind,coalesce(key_id,''),coalesce(public_jwk,''),
- EXISTS(SELECT 1 FROM users WHERE users.sub=agent_knocks.sub)`
+ EXISTS(SELECT 1 FROM users WHERE users.sub=agent_knocks.sub),
+ EXISTS(SELECT 1 FROM agent_credentials WHERE agent_credentials.sub=agent_knocks.sub AND agent_credentials.status='active' AND (agent_credentials.expires_ms=0 OR agent_credentials.expires_ms>?))`
 
 func scanKnock(row interface{ Scan(...any) error }, extra ...any) (*Knock, error) {
 	var k Knock
@@ -182,7 +185,7 @@ func scanKnock(row interface{ Scan(...any) error }, extra ...any) (*Knock, error
 	var ttl int64
 	g := &k.Grant
 	dest := []any{&k.ID, &k.Version, &k.Status, &g.Sub, &g.Label, &k.Message, &roles, &resources, &methods, &g.Sponsor, &g.ParentCredID, &k.IssuerID,
-		&ttl, &g.DepthRemaining, &g.MaxActiveChildren, &g.MaxInvitesHour, &k.CreatedMS, &k.ExpiresMS, &k.DecidedMS, &k.DecidedBy, &k.ClaimedMS, &k.CredentialID, &k.AuthKind, &k.KeyID, &k.PublicJWK, &k.AccountName}
+		&ttl, &g.DepthRemaining, &g.MaxActiveChildren, &g.MaxInvitesHour, &k.CreatedMS, &k.ExpiresMS, &k.DecidedMS, &k.DecidedBy, &k.ClaimedMS, &k.CredentialID, &k.AuthKind, &k.KeyID, &k.PublicJWK, &k.AccountName, &k.AgentName}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
@@ -198,7 +201,7 @@ func (u *Users) GetKnock(ctx context.Context, id string) (*Knock, error) {
 	} else if !ok {
 		return nil, sql.ErrNoRows
 	}
-	return scanKnock(u.DB.QueryRowContext(ctx, `SELECT `+knockColumns+` FROM agent_knocks WHERE id=?`, id))
+	return scanKnock(u.DB.QueryRowContext(ctx, `SELECT `+knockColumns+` FROM agent_knocks WHERE id=?`, time.Now().UnixMilli(), id))
 }
 
 func (u *Users) ListKnocks(ctx context.Context) ([]Knock, error) {
@@ -208,7 +211,7 @@ func (u *Users) ListKnocks(ctx context.Context) ([]Knock, error) {
 	if err := u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error { return expireKnocks(ctx, tx, now) }); err != nil {
 		return nil, err
 	}
-	rows, err := u.DB.QueryContext(ctx, `SELECT `+knockColumns+` FROM agent_knocks ORDER BY created_ms,id`)
+	rows, err := u.DB.QueryContext(ctx, `SELECT `+knockColumns+` FROM agent_knocks ORDER BY created_ms,id`, time.Now().UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -230,19 +233,29 @@ func (u *Users) ApproveKnock(ctx context.Context, id string, expectedVersion int
 			return ErrCode
 		}
 		requested := k.Grant
-		if grant.Sub == "" {
-			// The requester chose this name. Approved as asked, a stranger
-			// who asks for an account's name would be that person to every
-			// rule that names them.
-			if taken, err := accountName(ctx, tx, requested.Sub); err != nil {
-				return err
-			} else if taken {
+		if by.Delegator {
+			if grant.Sub != "" {
+				return ErrDelegatedSub
+			}
+			// The pending digest covered the requested name. The approved
+			// grant stays unnamed until the child claims its credential.
+			k.AccountName, k.AgentName = false, false
+		} else if grant.Sub == "" {
+			if k.AccountName || k.AgentName {
 				return ErrSubTaken
 			}
 			grant.Sub = requested.Sub
-		}
-		if err := ValidateSub(grant.Sub); err != nil {
-			return err
+		} else {
+			if err := ValidateSub(grant.Sub); err != nil {
+				return err
+			}
+			var err error
+			if k.AccountName, err = accountName(ctx, tx, grant.Sub); err != nil {
+				return err
+			}
+			if k.AgentName, err = activeAgentName(ctx, tx, now, grant.Sub); err != nil {
+				return err
+			}
 		}
 		grant.Label = requested.Label
 		if grant.Roles == nil {
@@ -261,10 +274,6 @@ func (u *Users) ApproveKnock(ctx context.Context, id string, expectedVersion int
 			return err
 		}
 		k.Status, k.Grant, k.IssuerID = "approved", grant, by.CredentialID
-		var err error
-		if k.AccountName, err = accountName(ctx, tx, grant.Sub); err != nil {
-			return err
-		}
 		if by.Delegator {
 			k.DecidedBy = grant.DelegatedBy
 		}
@@ -281,7 +290,7 @@ func (u *Users) decideKnock(ctx context.Context, id string, version int, expecte
 	err := u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
 		var code string
 		var err error
-		k, err = scanKnock(tx.QueryRowContext(ctx, `SELECT `+knockColumns+`,user_code FROM agent_knocks WHERE id=?`, id), &code)
+		k, err = scanKnock(tx.QueryRowContext(ctx, `SELECT `+knockColumns+`,user_code FROM agent_knocks WHERE id=?`, now.UnixMilli(), id), &code)
 		if err != nil {
 			return err
 		}
@@ -343,7 +352,7 @@ func (u *Users) pollKnock(ctx context.Context, id, token string, proof *Signatur
 	var out AdmissionResult
 	err := u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
 		var hash string
-		k, err := scanKnock(tx.QueryRowContext(ctx, `SELECT `+knockColumns+`,coalesce(continuation_hash,'') FROM agent_knocks WHERE id=?`, id), &hash)
+		k, err := scanKnock(tx.QueryRowContext(ctx, `SELECT `+knockColumns+`,coalesce(continuation_hash,'') FROM agent_knocks WHERE id=?`, now.UnixMilli(), id), &hash)
 		if err != nil {
 			return err
 		}

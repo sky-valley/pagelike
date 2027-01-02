@@ -94,6 +94,9 @@ func TestAgentRevocation(t *testing.T) {
 	rootToken, root := mint(t, u, CredentialOptions{Sub: "worker"})
 	_, child := mint(t, u, CredentialOptions{Sub: "child", ParentCredID: root.ID})
 	leafToken, leaf := mint(t, u, CredentialOptions{Sub: "leaf", ParentCredID: child.ID})
+	if child.Sub != "ag_"+child.ID || leaf.Sub != "ag_"+leaf.ID {
+		t.Fatal("a direct mint accepted a caller-supplied child name")
+	}
 	_, other := mint(t, u, CredentialOptions{Sub: "other"})
 	if err := u.RevokeCredential(ctx, child.ID, false); err != nil || u.CredentialActive(ctx, child.ID) || !u.CredentialActive(ctx, leaf.ID) {
 		t.Fatalf("single revoke: %v", err)
@@ -398,7 +401,7 @@ func TestDelegationLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := u.CreateKnock(ctx, a, KnockRequest{Sub: "users", Invite: token}); !errors.Is(err, ErrInvalidSub) {
+	if _, err := u.CreateKnock(ctx, a, KnockRequest{Sub: "users", Invite: token}); !errors.Is(err, ErrDelegatedSub) {
 		t.Fatal("invalid invite subject")
 	}
 	tokens := make(chan string, 12)
@@ -411,10 +414,10 @@ func TestDelegationLimits(t *testing.T) {
 	})
 	sibling := <-tokens
 	raceAgent(t, 14, 1, ErrAdmission, func() error {
-		_, err := u.CreateKnock(ctx, a, KnockRequest{Sub: "child", Invite: token})
+		_, err := u.CreateKnock(ctx, a, KnockRequest{Invite: token})
 		return err
 	})
-	if _, err := u.CreateKnock(ctx, a, KnockRequest{Sub: "second", Invite: sibling}); !errors.Is(err, ErrQuota) {
+	if _, err := u.CreateKnock(ctx, a, KnockRequest{Invite: sibling}); !errors.Is(err, ErrQuota) {
 		t.Fatal("child quota bypass")
 	}
 	cs, err := u.ListCredentials(ctx)
@@ -425,7 +428,7 @@ func TestDelegationLimits(t *testing.T) {
 		if c.ID == parent.ID {
 			continue
 		}
-		if c.ParentCredID != parent.ID || c.Sponsor != "owner" || c.DelegatedBy != parent.Sub || c.DepthRemaining != 1 || c.ExpiresMS > parent.ExpiresMS {
+		if c.Sub != "ag_"+c.ID || c.ParentCredID != parent.ID || c.Sponsor != "owner" || c.DelegatedBy != parent.Sub || c.DepthRemaining != 1 || c.ExpiresMS > parent.ExpiresMS {
 			t.Fatal("bad child provenance or limits")
 		}
 		if err := u.RevokeCredential(ctx, c.ID, false); err != nil {
@@ -463,7 +466,7 @@ func TestRevokePendingDelegations(t *testing.T) {
 	if invites, err := u.ListInvites(ctx); err != nil || len(invites) != 0 {
 		t.Fatal("invite survived cascade")
 	}
-	if _, err := u.CreateKnock(ctx, a, KnockRequest{Sub: "runner", Invite: inv}); !errors.Is(err, ErrAdmission) {
+	if _, err := u.CreateKnock(ctx, a, KnockRequest{Invite: inv}); !errors.Is(err, ErrAdmission) {
 		t.Fatal("revoked invite redeemed")
 	}
 	if _, err := u.PollKnock(ctx, k.Knock.ID, k.ContinuationToken); !errors.Is(err, ErrAdmission) {
@@ -493,7 +496,7 @@ func TestExpiredIssuerBlocksBothRedemptions(t *testing.T) {
 	if _, err := u.PollKnock(ctx, k.Knock.ID, k.ContinuationToken); err != ErrAdmission {
 		t.Fatal("expired issuer approved worker", err)
 	}
-	if _, err := u.CreateKnock(ctx, a, KnockRequest{Sub: "worker", Invite: token}); err != ErrAdmission {
+	if _, err := u.CreateKnock(ctx, a, KnockRequest{Invite: token}); err != ErrAdmission {
 		t.Fatal("expired issuer invite", err)
 	}
 	if cs, err := u.ListCredentials(ctx); err != nil || len(cs) != 1 {

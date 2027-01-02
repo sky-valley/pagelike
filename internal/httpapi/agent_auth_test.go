@@ -122,8 +122,71 @@ func TestAgentBoundaries(t *testing.T) {
 		for path, want := range map[string]string{"/doc.html": "Members only", "/open.html": "Open"} {
 			r := p.do("GET", "t.localhost", path, "", h)
 			if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, want) || r.Header.Get("Cache-Control") == "private, no-store" {
-				t.Errorf("a signed-in person sending Authorization %q to %s: %d, Cache-Control %q", header, path, r.StatusCode, r.Header.Get("Cache-Control"))
+				t.Errorf("a signed-in person visiting %s: %d, Cache-Control %q", path, r.StatusCode, r.Header.Get("Cache-Control"))
 			}
+		}
+	}
+
+	p.author("/session.html", `<html xmlns:p="https://pagelove.org/1.0"><body><p p:template="text/liquid">[{{ request.auth.username }}|{{ request.headers.authorization }}]</p></body></html>`)
+	h["Authorization"] = "Bearer " + p.key
+	r = p.do("GET", "t.localhost", "/session.html", "", h)
+	if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, "[member|]") || strings.Contains(body, p.key) {
+		t.Error("an authoring key must stay hidden and leave the visitor signed in")
+	}
+	doAuths := func(auths ...string) *http.Response {
+		req, err := http.NewRequest("GET", p.srv.URL+"/session.html", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "t.localhost"
+		req.Header.Set("Cookie", identity.CookieSecure+"="+sid)
+		for _, a := range auths {
+			req.Header.Add("Authorization", a)
+		}
+		resp, err := p.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	for _, tc := range []struct {
+		name  string
+		auths []string
+		want  string
+	}{
+		{"pk before app", []string{"Bearer " + p.key, "Bearer the-apps-own-token"}, "[member|Bearer the-apps-own-token]"},
+		{"app before pk", []string{"Bearer the-apps-own-token", "Bearer " + p.key}, "[member|Bearer the-apps-own-token]"},
+		{"only pk values", []string{"Bearer " + p.key, "Bearer pk_other"}, "[member|]"},
+	} {
+		r = doAuths(tc.auths...)
+		if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, tc.want) || strings.Contains(body, p.key) || strings.Contains(body, "pk_other") {
+			t.Errorf("%s: status %d body %q want %q", tc.name, r.StatusCode, body, tc.want)
+		}
+	}
+	validAgent, _ := p.agent(identity.CredentialOptions{Sub: "worker"})
+	r = doAuths("Bearer "+p.key, validAgent)
+	privateResponse(t, r, 401)
+	if body := readAll(r); strings.Contains(body, p.key) || strings.Contains(body, "agt_") {
+		t.Error("ambiguous pk_ + agt_ leaked a header value")
+	}
+}
+
+func TestAgentWhoamiDetails(t *testing.T) {
+	p := agentPlane(t)
+	auth, id := p.agent(identity.CredentialOptions{Sub: "worker", Label: "Editor", Sponsor: "team", DelegatedBy: "leader", Methods: []string{"PUT"}})
+	for _, method := range []string{"GET", "HEAD"} {
+		r := p.do(method, "t.localhost", "/-pagelike/whoami", "", map[string]string{"Authorization": auth})
+		privateResponse(t, r, 200)
+		body := readAll(r)
+		if method == "HEAD" {
+			if body != "" {
+				t.Error("HEAD returned a body")
+			}
+			continue
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(body), &got); err != nil || got["sub"] != "worker" || got["cred_id"] != id || got["label"] != "Editor" || got["sponsor"] != "team" || got["delegated_by"] != "leader" {
+			t.Errorf("whoami: %s (%v)", body, err)
 		}
 	}
 }
@@ -184,9 +247,7 @@ func TestASiteWithoutAgentSignInSaysNothingOfIt(t *testing.T) {
 func TestAgentDiscovery(t *testing.T) {
 	const meta = "/.well-known/oauth-protected-resource"
 	p := agentPlane(t)
-	// One credential is enough for a site to have agent sign-in to advertise.
 	p.agent(identity.CredentialOptions{Sub: "worker"})
-
 	p.srv.Config.Handler.(*server.Server).Public.TrustProxy = true
 	h := map[string]string{"X-Forwarded-Proto": "https"}
 	r := p.do("GET", "t.localhost:8443", "/doc.html", "", h)
@@ -456,7 +517,7 @@ func TestAgentPairing(t *testing.T) {
 	if after, err := p.s.Store.Generation(t.Context()); err != nil || after != gen {
 		t.Fatal("knock changed site generation")
 	}
-	for _, secret := range []string{token, "inv_example"} {
+	for _, secret := range []string{token, "inv_example", p.key} {
 		r := p.do("GET", "t.localhost", "/open.html", "", map[string]string{"Authorization": "Bearer\t " + secret})
 		if body := readAll(r); !strings.Contains(body, "count=0|") || strings.Contains(body, secret) {
 			t.Fatalf("binding or header exposure for %s", secret[:3])
@@ -551,7 +612,49 @@ func TestAgentInviteSubject(t *testing.T) {
 	if bad["error_description"] != "invalid or missing sub; use 1-64 characters [A-Za-z0-9._-] starting alphanumeric, or pass a bound invite" {
 		t.Fatal("missing subject guidance")
 	}
-	p.agentCall("POST", "knock", "", "", `{"invite":"`+token+`","sub":"worker"}`, 201)
+	p.agentCall("POST", "knock", "", "", `{"invite":"`+token+`","sub":"worker"}`, 409)
+	p.agentCall("POST", "knock", "", "", `{"invite":"`+token+`","sub":"helper"}`, 201)
+}
+
+// The reviewer rule predates the account. Neither a requested name nor
+// a display label can confer its authority on a delegated credential.
+func TestProofDelegatedName(t *testing.T) {
+	p := newPlane(t, site.Settings{DefaultGet: "deny"})
+	p.mode("invite-only")
+	p.author("/rules.html", `<html><body><div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+<meta itemprop="actor" content="reviewer"><meta itemprop="resource" content="/work/verdict.html">
+<meta itemprop="method" content="PUT"><meta itemprop="action" content="allow"></div></body></html>`)
+	put := func(auth string, want int) {
+		t.Helper()
+		r := p.do("PUT", "t.localhost", "/work/verdict.html", "<p>approved</p>", map[string]string{"Authorization": auth, "Content-Type": "text/html"})
+		privateResponse(t, r, want)
+		r.Body.Close()
+	}
+	leader, _ := p.agent(identity.CredentialOptions{Sub: "leader", DepthRemaining: 1, MaxActiveChildren: 2, MaxInvitesHour: 2})
+	reject := func(path, auth, body string) {
+		t.Helper()
+		v, _ := p.agentCall("POST", path, auth, "", body, 400)
+		if v["error"] != "InvalidGrant" || v["error_description"] != identity.ErrDelegatedSub.Error() {
+			t.Fatalf("missing naming guidance: %v", v)
+		}
+	}
+	reject("invites", leader, `{"sub":"reviewer"}`)
+	v, _ := p.agentCall("POST", "invites", leader, "", "{}", 201)
+	invite := v["invite_token"].(string)
+	reject("knock", "", `{"invite":"`+invite+`","sub":"reviewer"}`)
+	child, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+invite+`"}`, 201)
+	if sub := child["sub"].(string); sub != "ag_"+child["id"].(string) || len(sub) != 35 {
+		t.Fatalf("unexpected child name %q", sub)
+	}
+	put("Bearer "+child["access_token"].(string), 403)
+	v, _ = p.agentCall("POST", "invites", leader, "", `{"label":"reviewer"}`, 201)
+	labeled, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+v["invite_token"].(string)+`"}`, 201)
+	if labeled["label"] != "reviewer" || labeled["sub"] == child["sub"] {
+		t.Fatal("expected a separate child with the requested label")
+	}
+	put("Bearer "+labeled["access_token"].(string), 403)
+	reviewer, _ := p.agent(identity.CredentialOptions{Sub: "reviewer"})
+	put(reviewer, 201)
 }
 
 func TestAgentDelegationHTTP(t *testing.T) {
@@ -566,11 +669,11 @@ func TestAgentDelegationHTTP(t *testing.T) {
 	}
 	one, two := mintInvite(), mintInvite()
 	redeem := func(token string, want int) map[string]any {
-		v, _ := p.agentCall("POST", "knock", "", "", `{"sub":"child","invite":"`+token+`","roles":["admin"]}`, want)
+		v, _ := p.agentCall("POST", "knock", "", "", `{"label":"child","invite":"`+token+`","roles":["admin"]}`, want)
 		return v
 	}
 	c := redeem(one, 201)
-	if c["sponsor"] != "owner" || c["parent_cred_id"] != id || c["delegated_by"] != "leader" || c["roles"].([]any)[0] != "reader" {
+	if c["sub"] != "ag_"+c["id"].(string) || c["sponsor"] != "owner" || c["parent_cred_id"] != id || c["delegated_by"] != "leader" || c["roles"].([]any)[0] != "reader" {
 		t.Fatal("lost provenance or scope")
 	}
 	worker := "Bearer " + c["access_token"].(string)
@@ -672,7 +775,7 @@ func TestAgentAncestorRevocation(t *testing.T) {
 	root, id := p.agent(identity.CredentialOptions{Sub: "lead", DepthRemaining: 2, MaxActiveChildren: 2, MaxInvitesHour: 2, Methods: []string{"GET"}})
 	issue := func(parent string) map[string]any {
 		v, _ := p.agentCall("POST", "invites", parent, "", `{"methods":["GET"],"invite_ttl":"5m"}`, 201)
-		c, _ := p.agentCall("POST", "knock", "", "", `{"sub":"worker","invite":"`+v["invite_token"].(string)+`"}`, 201)
+		c, _ := p.agentCall("POST", "knock", "", "", `{"label":"worker","invite":"`+v["invite_token"].(string)+`"}`, 201)
 		return c
 	}
 	middle := issue(root)
@@ -712,6 +815,84 @@ func TestAgentKnockMethodNotAllowed(t *testing.T) {
 				t.Fatalf("%s (%s): body %s missing %q", tc.method, tc.accept, body, sub)
 			}
 		}
+	}
+}
+
+func TestAgentActiveCredentialName(t *testing.T) {
+	p := newPlane(t, site.Settings{DefaultGet: "deny"})
+	p.mode("open")
+	p.author("/rules.html", `<html><body>
+<div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+<meta itemprop="actor" content="operator"><meta itemprop="resource" content="/-pagelike/agent/*">
+<meta itemprop="method" content="*"><meta itemprop="action" content="allow"></div>
+<div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+<meta itemprop="actor" content="lead"><meta itemprop="resource" content="/lead.html">
+<meta itemprop="method" content="GET"><meta itemprop="action" content="allow"></div>
+</body></html>`)
+	p.author("/lead.html", "<html><body>Lead only</body></html>")
+	getLead := func(auth string, want int) {
+		t.Helper()
+		r := p.do("GET", "t.localhost", "/lead.html", "", map[string]string{"Authorization": auth})
+		privateResponse(t, r, want)
+		r.Body.Close()
+	}
+	op, _ := p.agent(identity.CredentialOptions{Sub: "operator"})
+	lead, leadID := p.agent(identity.CredentialOptions{Sub: "lead"})
+	getLead(lead, 200)
+
+	inv, _ := p.agentCall("POST", "invites", op, "", `{"methods":["GET"],"uses":2}`, 201)
+	invite := inv["invite_token"].(string)
+	bad, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+invite+`","sub":"lead"}`, 409)
+	if bad["error"] != "Conflict" || !strings.Contains(bad["error_description"].(string), "active agent credential") {
+		t.Fatalf("unexpected open invite conflict: %v", bad)
+	}
+	ok, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+invite+`","sub":"helper"}`, 201)
+	getLead("Bearer "+ok["access_token"].(string), 403)
+
+	k, h := p.agentCall("POST", "knock", "", "", `{"sub":"lead","methods":["GET"]}`, 202)
+	if _, leaked := k["sub_is_agent"]; leaked {
+		t.Fatalf("requester saw sub_is_agent: %v", k)
+	}
+	tag, poll := h.Get("ETag"), strings.TrimPrefix(h.Get("Location"), "/-pagelike/agent/")
+	kct := "Bearer " + k["continuation_token"].(string)
+	p.agentCall("GET", poll, kct, "", "", 202)
+
+	r := p.do("GET", "t.localhost", "/-pagelike/agent/knocks", "", map[string]string{"Authorization": op, "Accept": "text/html"})
+	htmlBody := readAll(r)
+	if r.StatusCode != 200 || !strings.Contains(htmlBody, `itemprop="sub_is_agent">true<`) || !strings.Contains(htmlBody, `itemprop="sub_is_account">false<`) {
+		t.Fatalf("HTML review view missing sub_is_agent: %d %s", r.StatusCode, htmlBody)
+	}
+	r = p.do("GET", "t.localhost", "/-pagelike/agent/knocks", "", map[string]string{"Authorization": op, "Accept": "application/json"})
+	var listed []map[string]any
+	if err := json.Unmarshal([]byte(readAll(r)), &listed); err != nil || len(listed) != 1 || listed[0]["sub_is_agent"] != true || listed[0]["sub_is_account"] != false {
+		t.Fatalf("JSON review view: %v (%v)", listed, err)
+	}
+	path := "knocks/" + listed[0]["id"].(string) + "/approve"
+	body := `{"user_code":"` + k["user_code"].(string) + `","approval_digest":"` + listed[0]["approval_digest"].(string) + `"}`
+	refused, _ := p.agentCall("POST", path, op, tag, body, 409)
+	if refused["error"] != "Conflict" || !strings.Contains(refused["error_description"].(string), "active agent credential") {
+		t.Fatalf("approve as asked: %v", refused)
+	}
+	wait, _ := p.agentCall("GET", poll, kct, "", "", 202)
+	if _, leaked := wait["sub_is_agent"]; leaked {
+		t.Fatalf("poll leaked sub_is_agent: %v", wait)
+	}
+	renamed := `{"user_code":"` + k["user_code"].(string) + `","approval_digest":"` + listed[0]["approval_digest"].(string) + `","sub":"lead-helper"}`
+	approved, _ := p.agentCall("POST", path, op, tag, renamed, 200)
+	if approved["sub"] != "lead-helper" || approved["sub_is_agent"] != false {
+		t.Fatalf("renamed approval: %v", approved)
+	}
+	claimed, _ := p.agentCall("GET", poll, kct, "", "", 200)
+	getLead("Bearer "+claimed["access_token"].(string), 403)
+
+	if err := p.s.Users.RevokeCredential(t.Context(), leadID, false); err != nil {
+		t.Fatal(err)
+	}
+	k2, h2 := p.agentCall("POST", "knock", "", "", `{"sub":"lead","methods":["GET"]}`, 202)
+	after, _ := p.agentCall("POST", "knocks/"+k2["id"].(string)+"/approve", op, h2.Get("ETag"),
+		`{"user_code":"`+k2["user_code"].(string)+`","approval_digest":"`+k2["approval_digest"].(string)+`"}`, 200)
+	if after["sub"] != "lead" || after["sub_is_agent"] != false {
+		t.Fatalf("revoked lead should allow reuse: %v", after)
 	}
 }
 
@@ -879,6 +1060,35 @@ func TestSignedKnockReviewedAction(t *testing.T) {
 				t.Fatal("rejection changed decision", err)
 			}
 		})
+	}
+}
+
+func TestDelegatedPollSignedKnock(t *testing.T) {
+	p := agentPlane(t)
+	p.mode("open")
+	leader, _ := p.agent(identity.CredentialOptions{Sub: "operator", Sponsor: "owner", DepthRemaining: 1, MaxActiveChildren: 1})
+	a := p.signer()
+	input := fmt.Sprintf(`{"sub":"reviewer","label":"Proofreader","public_key":%s}`, a.key.JWK)
+	receipt, h := a.call("POST", "knock", input, 202)
+	id := receipt["id"].(string)
+	body := fmt.Sprintf(`{"user_code":"%s","approval_digest":"%s"}`, receipt["user_code"], receipt["approval_digest"])
+	decision, _ := p.agentCall("POST", "knocks/"+id+"/approve", leader, h.Get("ETag"), body, 200)
+	if decision["sub"] != "" || decision["status"] != "approved" {
+		t.Fatal("a delegated approval must leave the subject for claim")
+	}
+	c, _ := a.call("GET", "knock/"+id, "", 200)
+	sub := "ag_" + c["id"].(string)
+	if len(sub) != 35 || c["sub"] != sub || c["delegated_by"] != "operator" {
+		t.Fatal("signed claim lost its assigned subject or delegator")
+	}
+	again, _ := a.call("GET", "knock/"+id, "", 200)
+	if again["sub"] != sub || again["id"] != c["id"] {
+		t.Fatal("repeated signed claim changed identity")
+	}
+	var me map[string]any
+	resp := a.send(a.request("GET", "/-pagelike/whoami", ""), 200)
+	if err := json.Unmarshal([]byte(readAll(resp)), &me); err != nil || me["sub"] != sub || me["cred_id"] != c["id"] || me["label"] != "Proofreader" || me["sponsor"] != "owner" || me["delegated_by"] != "operator" {
+		t.Errorf("signed whoami: %v (%v)", me, err)
 	}
 }
 

@@ -155,9 +155,12 @@ func stringArray(v []string) string {
 var agentSubject = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 var ErrInvalidSub = errors.New("identity: invalid agent subject")
 
-// ValidateSub rejects actor syntax and built-in membership tokens.
+// R-PERM-SUBJECT reserves this namespace for server-assigned identities.
+func delegatedName(sub string) bool { return strings.HasPrefix(strings.ToLower(sub), "ag_") }
+
+// ValidateSub rejects reserved names, actor syntax and membership tokens.
 func ValidateSub(sub string) error {
-	if !agentSubject.MatchString(sub) || strings.EqualFold(sub, "users") || strings.EqualFold(sub, "authenticated") {
+	if delegatedName(sub) || !agentSubject.MatchString(sub) || strings.EqualFold(sub, "users") || strings.EqualFold(sub, "authenticated") {
 		return ErrInvalidSub
 	}
 	return nil
@@ -196,8 +199,8 @@ func (u *Users) agentTables(ctx context.Context, create bool) (bool, error) {
 	return true, nil
 }
 
-// AgentsInUse reports whether the site holds an agent credential. With its
-// knock mode, that is what says a site has agent sign-in to advertise.
+// AgentsInUse reports whether the site holds an agent credential. Ended
+// credentials still count until the janitor removes them.
 func (u *Users) AgentsInUse(ctx context.Context) bool {
 	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
 		return false
@@ -226,8 +229,10 @@ func agentToken(prefix string) string {
 }
 
 func mintCredential(ctx context.Context, db agentDB, o CredentialOptions, now time.Time, proof *SignatureProof) (string, *Credential, error) {
-	if err := ValidateSub(o.Sub); err != nil {
-		return "", nil, err
+	if o.ParentCredID == "" {
+		if err := ValidateSub(o.Sub); err != nil {
+			return "", nil, err
+		}
 	}
 	if o.TTL < 0 || o.DepthRemaining < 0 || o.MaxActiveChildren < 0 || o.MaxInvitesHour < 0 {
 		return "", nil, errors.New("identity: negative credential lifetime or limit")
@@ -239,6 +244,11 @@ func mintCredential(ctx context.Context, db agentDB, o CredentialOptions, now ti
 		Sponsor: o.Sponsor, DelegatedBy: o.DelegatedBy, ParentCredID: o.ParentCredID,
 		DepthRemaining: o.DepthRemaining, MaxActiveChildren: o.MaxActiveChildren, MaxInvitesHour: o.MaxInvitesHour,
 		Status: "active", Label: cleanText(o.Label, 64), CreatedMS: now.UnixMilli(),
+	}
+	// Only the mint knows the child ID. Never trust a supplied subject,
+	// including one stored in an older invite or approved knock.
+	if o.ParentCredID != "" {
+		c.Sub = "ag_" + c.ID
 	}
 	if proof == nil {
 		token = agentToken("agt_")
@@ -367,7 +377,7 @@ func touchCredential(ctx context.Context, db agentDB, c *Credential, now int64) 
 
 func agentPrincipal(c *Credential) *Principal {
 	pr := &Principal{Authenticated: true, Sub: c.Sub, Username: c.Sub, Roles: c.Roles,
-		AuthKind: c.AuthKind, CredentialID: c.ID, Sponsor: c.Sponsor, DelegatedBy: c.DelegatedBy}
+		AuthKind: c.AuthKind, CredentialID: c.ID, Label: c.Label, Sponsor: c.Sponsor, DelegatedBy: c.DelegatedBy}
 	// Composition, reactions and templated rules also read Claims directly.
 	pr.Claims = requestClaims(pr)
 	if len(c.Roles)+len(c.Resources)+len(c.Methods) > 0 {

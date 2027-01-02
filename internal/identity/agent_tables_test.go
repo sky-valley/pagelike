@@ -58,7 +58,7 @@ func TestAgentTablesComeWithTheFirstAgentState(t *testing.T) {
 	if err := u.RevokeCredential(ctx, "nobody", true); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("revoking on a site without agents: %v", err)
 	}
-	if _, err := u.CreateKnock(ctx, Admission{Mode: "closed", AllowBearerKnock: true, KnockTTL: time.Minute}, KnockRequest{Sub: "runner"}); !errors.Is(err, ErrAdmission) {
+	if _, err := u.CreateKnock(ctx, Admission{AllowBearerKnock: true, Mode: "closed", KnockTTL: time.Minute}, KnockRequest{Sub: "runner"}); !errors.Is(err, ErrAdmission) {
 		t.Errorf("a knock at a closed door: %v", err)
 	}
 	if err := u.Delete(ctx, "alice"); err != nil {
@@ -82,5 +82,17 @@ func TestAgentTablesComeWithTheFirstAgentState(t *testing.T) {
 	}
 	if err := u.PruneAgents(ctx); err != nil {
 		t.Error(err)
+	}
+	if err := u.RevokeCredential(ctx, c.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if !u.AgentsInUse(ctx) || u.CredentialActive(ctx, c.ID) {
+		t.Fatal("a retained credential counts for discovery only")
+	}
+	if _, err := u.DB.Exec(`UPDATE agent_credentials SET revoked_ms=1 WHERE id=?`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.PruneAgents(ctx); err != nil || u.AgentsInUse(ctx) {
+		t.Fatalf("discovery after pruning the last credential: %v", err)
 	}
 }

@@ -1176,25 +1176,23 @@ finalize(result, method, isSSE):
 - **Source:** D-SES; D-REQ; KANBAN:155-158.
 
 ### R-PERM-71 — API keys and `Authorization` headers are not end-user identity
-- **pagelike extension.** A valid per-site `agt_` bearer or pinned Ed25519 key authenticates an
-  agent on the public plane. Only pagelike's own credentials are taken for
-  one: a Bearer `agt_`, `kct_` or `inv_` token, or a signature whose tag is
-  `pagelike-agent-auth`. A request that carries one is that agent's alone: a
-  cookie beside it is not used, a credential that does not hold is refused
-  with 401 and never falls back to the cookie, and the answer is
-  `private, no-store` with no `Set-Cookie`. The server removes those three
-  bearer headers before composition or reactions. Every other `Authorization`
-  header (an application's own Bearer, Basic, an authoring `pk_` key) keeps
-  the behavior below: it creates no principal, removes none, and a person
-  signed in by cookie stays signed in (`authz.agent.other-authorization`).
-  See [agent admission](#agent-admission).
+- **pagelike extension.** A valid per-site `agt_` bearer or pinned Ed25519
+  key authenticates an agent on the public plane. Only `agt_`, `kct_` and
+  `inv_` bearers and signatures tagged `pagelike-agent-auth` suppress
+  session fallback. The server removes these bearer headers before
+  composition or reactions. Invalid agent credentials cannot borrow a
+  session. Responses are `private, no-store` without `Set-Cookie`.
+  Scoped credentials can read `/-pagelike/whoami` with GET or HEAD.
+  JSON includes `cred_id` and any `label` (display only), `sponsor` and
+  `delegated_by`. See [agent admission](#agent-admission).
 - **Behavior:** Console API keys (`pk_…`, `Authorization: Bearer`) authenticate
-  the console and the WebDAV authoring plane only. On the public plane an
-  `Authorization` header (Bearer or Basic) does not create a principal: the
-  request stays anonymous (so a refusal is `401`), and the header remains visible
-  to triggers (`Context.request.headers["authorization"]`, lowercase name).
-  pagelike MAY later add explicit per-site key→principal mappings (plan §Security
-  boundaries); none exist by default.
+  the console and WebDAV only. On the public plane the server now hides `pk_`
+  values from site code (templates, composition and triggers; ADR-0006),
+  which v0.8.0 did not do, while preserving any other `Authorization` header
+  values and the visitor's session. Other application headers (Basic or a
+  custom bearer) remain visible to triggers
+  (`Context.request.headers["authorization"]`). They neither create nor
+  suppress identity (`authz.agent.other-authorization`).
 - **Evidence:** client-source (skill), demo-source (Basic-auth shop gate).
   **Confidence:** medium.
 - **Source:** SKILL:329; SKILL-R:538-540; SHOP admin-auth.html:5-35.
@@ -1550,18 +1548,19 @@ the continuation model of RFC 9635 and protected resource discovery from
 RFC 9728. The local cases are `authz.agent.discovery`, `authz.agent.bearer`,
 `authz.agent.directory`, `authz.agent.stream`, `authz.agent.knock`,
 `authz.agent.disabled`, `authz.agent.admission`, `authz.agent.authority`,
-`authz.agent.delegation`, `authz.agent.quiet`, `authz.agent.account-name`,
-`authz.agent.other-authorization` and `authz.agent.foreign-signature`.
+`authz.agent.delegation`, `authz.agent.invite-inherit`, `authz.agent.quiet`,
+`authz.agent.account-name` and `authz.agent.other-authorization`.
 
-A site has agent sign-in once its knock mode is not `closed` or it holds
-an agent credential (`pagelike token create`, an approved knock or a
-redeemed invite). Until then nothing of this section shows: refusals carry
-no challenge, `/.well-known/oauth-protected-resource` is an ordinary path of
-the site, an `agt_` token is refused with a bare 401, the site's database has
-no agent tables and nothing is written to it on the agents' account
-(`authz.agent.quiet`). A managed host (`pagelike host`) has no agent sign-in
-on any site: it answers 404 under `/-pagelike/`, and its public answers are
-the same with or without an agent's headers.
+A standalone site advertises agent sign-in when its effective knock mode
+is open or invite-only, or it holds a credential. Revoked and expired rows
+count until pruning after the 24-hour grace period. They cannot authenticate.
+On other sites the metadata path belongs to the site and a refusal carries
+no challenge. Managed hosts use platform identity and never advertise
+agent sign-in. On `pagelike host` the edge authenticates with the
+`Authorization` header, which is removed before site dispatch. Substituting
+an `agt_` token for the edge credential returns 401 at that boundary.
+With valid edge authentication even a `pagelike-agent-auth` signature is
+treated as unsigned. No agent tables are created.
 
 The default mode is `closed`. Set `pagelike agent config --site NAME
 --knock-mode open` to accept requests or choose `invite-only` to require
@@ -1590,8 +1589,9 @@ For bearer admission use the following steps.
    untrusted data. The reviewer's view, and only theirs, says two things
    the lists alone do not: `unrestricted` is true when the request names no
    roles, resources or methods, which asks for everything the site's rules
-   give its name, and `sub_is_account` is true when the name asked for is an
-   existing local account's. Verify the request and code independently. POST
+   give its name, `sub_is_account` is true when the name asked for is an
+   existing local account's, and `sub_is_agent` is true when it is held by an
+   active agent credential. Verify the request and code independently. POST
    `knocks/ID/approve` with the item's ETag in `If-Match`, the `user_code`,
    the reviewed item's `approval_digest` and any narrowed grant. Omitted
    scope fields retain the request. A missing or mismatched digest returns
@@ -1605,21 +1605,25 @@ For bearer admission use the following steps.
    access token. Denial returns 403. Expiry or a second claim returns 410.
    Losing a successful response requires a new request.
 
-R-PERM-SUBJECT (pagelike extension, 2027-01-02). Rules name subjects
-(R-PERM-11, R-PERM-13), so whoever carries an account's name has what the rules give
-that person, and no ceiling of roles, resources or methods bounds that. A
-name its requester chose is therefore never an account's by default.
-Approving a knock as asked for an account's name returns 409 and leaves the
-knock pending. An operator allows it by sending that `sub` themselves
-(`--sub NAME`), or approves under another name. A delegator never hands out
-an account's name other than its own, in an approval or a bound invite
-(409). An invite that leaves the name to its holder refuses an account's
-name with the same 403 as any refused invite. The requester's own view of a
-knock says nothing of whether the name is an account's. See
-`authz.agent.account-name`. This covers accounts only: a delegator can still
-hand out any other name, including one the rules hold for an agent that has
-not been admitted yet, so rules meant for delegated agents go by role
-(R-PERM-16), which a delegator's own roles bound.
+R-PERM-SUBJECT (pagelike extension, 2027-01-02). Rules can grant rights
+to a subject even before an account exists (R-PERM-11, R-PERM-13).
+Approval as requested for an existing account or an active agent credential
+returns 409 and leaves the knock pending. An operator can explicitly grant
+that `sub` (CLI `--sub`) or choose another. An open operator invite refuses
+an account name with the same 403 as any refused invite, and refuses an
+active agent credential's name with 409. Revoked and expired agent
+credentials do not block reuse. Only the reviewer sees `sub_is_account` and
+`sub_is_agent`.
+
+Delegated credentials always receive `ag_<id>`, using the full 32 hex
+digits of the random credential ID. The `ag_` prefix is reserved regardless
+of case, so an existing local account or identity link named `ag_...` can no
+longer be updated. A delegator supplying `sub` on an invite or approval, or a
+holder supplying it on delegated redemption, gets 400 `InvalidGrant`. A pending
+knock's digest still covers the original requested subject. Delegated
+approval leaves the subject empty until claim. Use roles in authorization
+rules and `label` only for display. See `authz.agent.account-name` and
+`authz.agent.delegation`.
 
 R-PERM-APPROVAL (documented, pagelike extension, 2027-01-02). Every
 `AgentKnock` exposes `approval_digest` in JSON and Microdata. Approval
@@ -1636,11 +1640,13 @@ change if the reviewer narrows the request.
 POST `invites` creates a one-time invite by default. Set `uses` up to 10,
 `invite_ttl` up to one hour (default 15 minutes) and `worker_ttl` up to
 the child limit (default worker lifetime four hours, ceiling 24 hours).
-Set `sub` to bind an invite to a specific actor. Without it, the holder
+Operators can set `sub` to bind an invite to a specific actor. Without it, the holder
 chooses the subject, which can affect subject-based authorization rules.
 POST `knock` with `invite` to receive the fixed grant immediately.
 A bound invite supplies an omitted `sub` and rejects a different one
-with 403. An unbound invite requires a valid `sub` (400 if missing).
+with 403. An unbound operator invite requires a valid `sub` (400 if missing).
+Delegated invites inherit omitted roles, resources and methods from the
+parent. Explicit lists must stay within the parent's grant.
 The invite token and the resulting access token are each returned once.
 
 Management requires an authenticated member or named user matched by
@@ -1659,8 +1665,8 @@ and defaults to cascading for delegators unless `?cascade=false` is given.
 
 The server keeps credentials, knocks, invites, issuance timestamps and
 nonces in private site tables outside the document index and portable
-exports. The tables are made with a site's first credential, knock or
-invite, never before. Imports reset admission to `closed`. Only the token hashes and
+exports. The tables are created on the first credential, knock or invite.
+Imports reset admission to `closed`. Only the token hashes and
 short credential or invite prefixes persist. The bearer grant intersects
 document authorization on every request.
 
@@ -1668,7 +1674,7 @@ document authorization on every request.
 
 R-PERM-L2 (documented, pagelike extension, 2027-01-02). Discovery adds
 `http-signature-ed25519` and the tag `pagelike-agent-auth`. The same scope
-and revocation rules apply as for bearer credentials. A signature whose
+and revocation rules apply as for bearer credentials. On a standalone site, a signature whose
 `Signature-Input` names the tag `pagelike-agent-auth` selects this method
 exclusively, even on an open resource: it must verify against a pinned key
 or the request is refused with 401. A signature of any other tag is not
@@ -1688,6 +1694,9 @@ POST a signed knock including `public_key` as an Ed25519 public JWK or
 of the compact JSON object in crv, kty, x order. An invite redeems directly
 (201). Otherwise share the pairing code as above and sign each poll with
 the same key. Approved polls return credential metadata idempotently (200).
+Delegated signed claims receive the same server-assigned `ag_<id>` subject
+as bearer claims. Repeating the signed poll returns the same identity
+(`authz.agent.signed-child`).
 Neither path issues a bearer or continuation token. Duplicate registered
 keys return 409. Only public key material is stored.
 

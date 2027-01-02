@@ -6,16 +6,24 @@
   Use `pagelike agent keygen` and `pagelike agent sign` locally.
 - Knock approval now requires the reviewed `approval_digest` (CLI `--digest`).
   Bound invites supply an omitted subject. Agent JSON errors include guidance.
-- Agent sign-in shows only on a site that uses it (knock mode not `closed`,
-  or an agent credential). Every other site, and every site of
-  `pagelike host`, answers as in v0.8.0: no challenge on a 401, no
-  `/.well-known/oauth-protected-resource`, no agent tables.
-- Only pagelike's own credentials are an agent's: `agt_`, `kct_` and `inv_`
-  bearers and signatures tagged `pagelike-agent-auth`. Other `Authorization`
-  headers and other signatures (Web Bot Auth) are answered as before.
-- A knock or an open invite no longer gives its requester an existing
-  account's name unless an operator names it. The reviewer's list says
-  `sub_is_account` and `unrestricted`.
+- Only standalone sites accepting knocks or holding credentials advertise
+  agent sign-in. Other sites retain ordinary 401 responses and control of
+  `/.well-known/oauth-protected-resource`. Agent tables are created on demand.
+- Only `agt_`, `kct_` and `inv_` bearers and signatures tagged
+  `pagelike-agent-auth` select agent handling. Application headers and Web
+  Bot Auth preserve browser sessions.
+- Console API keys (`pk_…`) are now hidden from site code (templates,
+  composition and triggers) on the public plane, which v0.8.0 did not do.
+  Other `Authorization` header values and browser sessions are preserved.
+- Existing account names and active agent credential subjects require
+  explicit operator approval (409 as asked). Operator open invites refuse
+  existing accounts with 403 and active agent credentials with 409.
+  Reviewers see `sub_is_account`, `sub_is_agent` and `unrestricted`.
+- Delegated credentials receive a server-assigned `ag_<id>` subject at
+  claim. Omit `sub` for delegated invites and approvals. Use `label` for
+  display and roles for access. Because `ag_` is reserved (case-insensitively),
+  an existing local account or identity link named `ag_...` can no longer
+  be updated.
 
 ## v0.8.0 — 2027-01-02
 

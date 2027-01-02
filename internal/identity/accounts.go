@@ -114,6 +114,9 @@ var dummyHash = sync.OnceValue(func() string { return HashPassword("pagelike-dum
 // stored hash unchanged (or unset for new accounts, disabling password
 // sign-in).
 func (u *Users) Upsert(ctx context.Context, usr User, password string) error {
+	if delegatedName(usr.Sub) {
+		return ErrInvalidSub
+	}
 	if strings.TrimSpace(usr.Sub) == "" {
 		return errors.New("identity: a user needs a sub")
 	}
@@ -221,6 +224,9 @@ type Link struct {
 func (u *Users) SetLink(ctx context.Context, l Link) error {
 	if err := u.schema(); err != nil {
 		return err
+	}
+	if delegatedName(l.Sub) {
+		return ErrInvalidSub
 	}
 	if l.Issuer == "" || l.IdPSub == "" || l.Sub == "" {
 		return errors.New("identity: a link needs an issuer, a provider subject and a local sub")

@@ -396,7 +396,7 @@ func TestKnockReviewSaysWhatIsAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := run("knock", "list"); err != nil || !strings.Contains(stdout.String(), "sub=runner\tsub_is_account=false\tunrestricted=false\t") || stderr.Len() != 0 {
+	if err := run("knock", "list"); err != nil || !strings.Contains(stdout.String(), "sub=runner\tsub_is_account=false\tsub_is_agent=false\tunrestricted=false\t") || stderr.Len() != 0 {
 		t.Fatalf("a narrow request for a new name: %v\n%s\n%s", err, stdout.String(), stderr.String())
 	}
 	if err := run("knock", "deny", narrow.Knock.ID); err != nil {
@@ -407,7 +407,7 @@ func TestKnockReviewSaysWhatIsAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, digest := wide.Knock.ID, wide.Knock.ApprovalDigest()
-	if err := run("knock", "list"); err != nil || !strings.Contains(stdout.String(), "sub=alice\tsub_is_account=true\tunrestricted=true\t") {
+	if err := run("knock", "list"); err != nil || !strings.Contains(stdout.String(), "sub=alice\tsub_is_account=true\tsub_is_agent=false\tunrestricted=true\t") {
 		t.Fatalf("a request for an account's name with no limit is listed as\n%s", stdout.String())
 	}
 	if warned := stderr.String(); strings.Count(warned, "warning: "+id) != 2 || !strings.Contains(warned, "existing account") || !strings.Contains(warned, "no limit") {
@@ -426,5 +426,22 @@ func TestKnockReviewSaysWhatIsAsked(t *testing.T) {
 	}
 	if err := run("knock", "list"); err != nil || stderr.Len() != 0 {
 		t.Fatalf("a decided knock still warns: %v %q", err, stderr.String())
+	}
+	if _, _, err := st.Users.CreateBearerCredential(ctx, identity.CredentialOptions{Sub: "lead"}); err != nil {
+		t.Fatal(err)
+	}
+	leadKnock, err := st.Users.CreateKnock(ctx, policy, identity.KnockRequest{Sub: "lead", Methods: []string{"GET"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run("knock", "list"); err != nil || !strings.Contains(stdout.String(), "sub=lead\tsub_is_account=false\tsub_is_agent=true\tunrestricted=false\t") {
+		t.Fatalf("a request for an active agent's name is listed as\n%s", stdout.String())
+	}
+	if warned := stderr.String(); strings.Count(warned, "warning: "+leadKnock.Knock.ID) != 1 || !strings.Contains(warned, "active agent credential") {
+		t.Fatalf("the list warns %q", warned)
+	}
+	err = run("knock", "approve", leadKnock.Knock.ID, "--code", leadKnock.UserCode, "--digest", leadKnock.Knock.ApprovalDigest())
+	if err == nil || !strings.Contains(err.Error(), "active agent credential") || !strings.Contains(err.Error(), "--sub lead") {
+		t.Fatalf("approving active agent name as asked: %v", err)
 	}
 }

@@ -82,6 +82,13 @@ func TestAManagedHostHasNoAgentSignIn(t *testing.T) {
 		}
 	}
 
+	// Authorization belongs to the edge transport. A visitor token in
+	// its place fails there, before the site can resolve a principal.
+	bad, _ := get("/data/list.html", map[string]string{"Authorization": "Bearer agt_invalid"})
+	if bad.StatusCode != 401 || bad.Header.Get("Link") != "" || bad.Header.Get("WWW-Authenticate") != "" || bad.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("an agent bearer in place of edge authentication: %d %v", bad.StatusCode, bad.Header)
+	}
+
 	refused, _ := get("/secret.html", nil)
 	if refused.StatusCode != 401 {
 		t.Fatalf("a denied read: %d", refused.StatusCode)

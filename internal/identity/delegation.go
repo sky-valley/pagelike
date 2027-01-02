@@ -22,10 +22,11 @@ var (
 	ErrCode           = errors.New("identity: invalid pairing code")
 	ErrDigest         = errors.New("identity: approval digest mismatch")
 	ErrGone           = errors.New("identity: knock expired or claimed")
-	// ErrSubTaken: the name is a local account's, and whoever carries it has
-	// what the site's rules give that person. Only an operator who names it
-	// themselves gives it to an agent.
-	ErrSubTaken = errors.New("identity: that name is an existing account's; an operator may approve it by naming the sub themselves")
+	ErrDelegatedSub   = errors.New("identity: delegated credentials receive a server-assigned ag_<id> sub; omit sub and pass label for a display name and use roles for AuthorizationRules")
+	// ErrSubTaken: the name is held by an existing account or active agent
+	// credential, and whoever carries it has what the site's rules give that
+	// subject. Only an operator who names it themselves gives it to an agent.
+	ErrSubTaken = errors.New("identity: that name is held by an existing account or active agent credential; an operator may approve it by naming the sub themselves")
 )
 
 // Admission contains only site policy. Never populate it from a request.
@@ -119,15 +120,6 @@ func (a Admission) constrain(ctx context.Context, tx *sql.Tx, now time.Time, by 
 	if parent == nil || parent.DepthRemaining <= 0 || g.DepthRemaining > parent.DepthRemaining-1 {
 		return ErrGrant
 	}
-	// A ceiling bounds roles, resources and methods, not what the rules
-	// give a name, so an agent hands out no account's name but its own.
-	if g.Sub != "" && g.Sub != parent.Sub {
-		if taken, err := accountName(ctx, tx, g.Sub); err != nil {
-			return err
-		} else if taken {
-			return ErrSubTaken
-		}
-	}
 	if inherit {
 		if g.Roles == nil {
 			g.Roles = slices.Clone(parent.Roles)
@@ -175,6 +167,13 @@ func (a Admission) constrain(ctx context.Context, tx *sql.Tx, now time.Time, by 
 func accountName(ctx context.Context, tx *sql.Tx, sub string) (bool, error) {
 	var taken bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE sub=?)`, sub).Scan(&taken)
+	return taken, err
+}
+
+// activeAgentName reports whether sub is held by an active agent credential.
+func activeAgentName(ctx context.Context, tx *sql.Tx, now time.Time, sub string) (bool, error) {
+	var taken bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE sub=? AND status='active' AND (expires_ms=0 OR expires_ms>?))`, sub, now.UnixMilli()).Scan(&taken)
 	return taken, err
 }
 
@@ -248,6 +247,9 @@ func scanInvite(row interface{ Scan(...any) error }) (*Invite, error) {
 }
 
 func (u *Users) CreateInvite(ctx context.Context, a Admission, by Approver, g CredentialOptions, uses int, ttl time.Duration) (*Invite, string, error) {
+	if by.Delegator && g.Sub != "" {
+		return nil, "", ErrDelegatedSub
+	}
 	if uses == 0 {
 		uses = 1
 	}
@@ -324,23 +326,31 @@ func redeemInvite(ctx context.Context, tx *sql.Tx, now time.Time, a Admission, i
 		return nil, err
 	}
 	g := v.Grant
-	if in.Sub != "" {
-		if g.Sub != "" && g.Sub != in.Sub {
+	switch {
+	case g.ParentCredID != "":
+		if in.Sub != "" {
+			return nil, ErrDelegatedSub
+		}
+	case g.Sub != "":
+		if in.Sub != "" && g.Sub != in.Sub {
 			return nil, ErrAdmission
 		}
-		if g.Sub == "" {
-			// The holder chooses the name, and is told no more than that
-			// the invite did not admit it.
-			if taken, err := accountName(ctx, tx, in.Sub); err != nil {
-				return nil, err
-			} else if taken {
-				return nil, ErrAdmission
-			}
+	default:
+		// Only the holder of an open operator invite chooses a name.
+		if err := ValidateSub(in.Sub); err != nil {
+			return nil, err
+		}
+		if taken, err := accountName(ctx, tx, in.Sub); err != nil {
+			return nil, err
+		} else if taken {
+			return nil, ErrAdmission
+		}
+		if taken, err := activeAgentName(ctx, tx, now, in.Sub); err != nil {
+			return nil, err
+		} else if taken {
+			return nil, ErrSubTaken
 		}
 		g.Sub = in.Sub
-	}
-	if err := ValidateSub(g.Sub); err != nil {
-		return nil, err
 	}
 	if in.Label != "" {
 		g.Label = in.Label
@@ -351,9 +361,6 @@ func redeemInvite(ctx context.Context, tx *sql.Tx, now time.Time, a Admission, i
 		by.CredentialID = g.ParentCredID
 	}
 	if err := a.constrain(ctx, tx, now, by, &g, true, false); err != nil {
-		if errors.Is(err, ErrSubTaken) {
-			return nil, ErrAdmission
-		}
 		return nil, err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE agent_invites SET uses_remaining=uses_remaining-1 WHERE id=? AND uses_remaining>0`, v.ID)

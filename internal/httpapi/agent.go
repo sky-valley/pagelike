@@ -176,7 +176,9 @@ func (p *Public) agentError(w http.ResponseWriter, r *http.Request, rc *reqCtx, 
 	case errors.Is(err, identity.ErrConflict):
 		e = errdoc.New(409, "Conflict", "signing key is already registered")
 	case errors.Is(err, identity.ErrSubTaken):
-		e = errdoc.New(409, "Conflict", "that sub is an existing account's name, and its holder would be that person to every rule that names them; send another sub, or as an operator send this sub yourself to allow it")
+		e = errdoc.New(409, "Conflict", "that sub is held by an existing account or active agent credential, and its holder would match every rule that names it; choose another sub, or as an operator approve with this sub explicitly to allow it")
+	case errors.Is(err, identity.ErrDelegatedSub):
+		e = errdoc.New(400, "InvalidGrant", "%s", identity.ErrDelegatedSub.Error())
 	case errors.Is(err, identity.ErrGone):
 		e = errdoc.New(410, "Gone", "knock has expired or was already claimed")
 	case errors.Is(err, identity.ErrVersion):
@@ -257,7 +259,7 @@ func (p *Public) agentRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx
 	return nil
 }
 
-const knockMethodHint = "use POST /-pagelike/agent/knock with JSON or form fields: sub, label, purpose, optional invite, roles, resources, methods, or public_key with an RFC 9421 self-signature (send Accept: application/json for JSON responses)"
+const knockMethodHint = "use POST /-pagelike/agent/knock with JSON or form fields: sub, label, purpose, optional invite, roles, resources, methods, or public_key with an RFC 9421 self-signature; for delegated invites omit sub and use label (send Accept: application/json for JSON responses)"
 
 func (p *Public) knockRequest(w http.ResponseWriter, r *http.Request, rc *reqCtx, route []string, a identity.Admission) error {
 	ctx, u := r.Context(), rc.site.Users
@@ -385,7 +387,7 @@ func decideAgentKnock(w http.ResponseWriter, r *http.Request, rc *reqCtx, route 
 	return nil
 }
 
-const inviteGrantHint = "invalid invite request; accepted fields: sub, requested_sub, roles, resources, methods, ttl, worker_ttl, invite_ttl, uses, max_depth, max_active_children, max_invites_hour, label (grants cannot exceed caller scope or TTL limits)"
+const inviteGrantHint = "invalid invite request; accepted fields: sub, requested_sub, roles, resources, methods, ttl, worker_ttl, invite_ttl, uses, max_depth, max_active_children, max_invites_hour, label; delegators omit sub and use label (grants cannot exceed caller scope or TTL limits)"
 
 func inviteGrantErr(err error) error {
 	if errors.Is(err, identity.ErrGrant) {
@@ -511,12 +513,13 @@ func knockItem(k *identity.Knock) agentItem {
 }
 
 // reviewItem is a knock as its reviewer reads it, with what they must not
-// miss: empty lists ask for no limit, and an account's name asks to be that
-// person. The requester's own view (knockItem) says neither, so a knock
-// cannot be used to ask which names are accounts.
+// miss: empty lists ask for no limit, and an existing account or active agent
+// credential's name asks to match every rule that names it. The requester's
+// own view (knockItem) says none of these, so a knock cannot be used to ask
+// which names are taken.
 func reviewItem(k *identity.Knock) agentItem {
 	v := knockItem(k)
-	v["unrestricted"], v["sub_is_account"] = k.Grant.Unrestricted(), k.AccountName
+	v["unrestricted"], v["sub_is_account"], v["sub_is_agent"] = k.Grant.Unrestricted(), k.AccountName, k.AgentName
 	return v
 }
 

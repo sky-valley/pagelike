@@ -89,7 +89,7 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	// handling and error rendering have finished replacing headers.
 	signed := p.signedRequest(r.Header)
 	out.beforeWrite = func(status int) {
-		if rc.stateless || signed || rc.principal != nil && rc.principal.AuthKind == "bearer" {
+		if rc.stateless {
 			w.Header().Set("Cache-Control", privateNoStore)
 			w.Header().Del("Set-Cookie")
 		}

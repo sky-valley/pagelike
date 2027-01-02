@@ -55,42 +55,53 @@ func (p *Public) authEndpoint(w http.ResponseWriter, r *http.Request, rc *reqCtx
 	return true
 }
 
-// An explicit Authorization header never borrows a browser session. Only
-// cookie clients receive a new session on first contact (R-PERM-64/65).
+// Only agent credentials suppress session fallback (R-PERM-71).
 func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (*identity.Principal, error) {
 	s := rc.site
 	if p.signedRequest(r.Header) {
 		rc.stateless = true
 		return p.signedPrincipal(w, r, rc)
 	}
-	// Only a bearer of pagelike's own making is an agent's, and it is never
-	// mixed with a session: it is taken off the request, and a wrong one is
-	// refused. Every other Authorization header is the application's, as it
-	// was (R-PERM-71): it neither makes nor unmakes an identity, and
-	// triggers still see it.
+	// Application-defined headers remain visible to triggers. Only an
+	// agent bearer displaces the visitor's session, even if it is invalid.
 	values := r.Header.Values("Authorization")
+	var kept []string
+	stripped := false
 	for _, value := range values {
 		fields := strings.Fields(value)
-		if len(fields) < 2 || !strings.EqualFold(fields[0], "Bearer") {
-			continue
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") {
+			token := fields[1]
+			if strings.HasPrefix(token, "pk_") {
+				// Never expose authoring keys to the site (ADR-0006), while
+				// keeping other Authorization values and scanning for agent tokens.
+				stripped = true
+				continue
+			}
+			if strings.HasPrefix(token, "agt_") || strings.HasPrefix(token, "kct_") || strings.HasPrefix(token, "inv_") {
+				rc.stateless = true
+				r.Header = r.Header.Clone()
+				r.Header.Del("Authorization")
+				if len(values) != 1 || len(fields) != 2 {
+					return nil, identity.ErrInvalidCredentials
+				}
+				if strings.HasPrefix(token, "kct_") && strings.HasPrefix(r.URL.Path, knockPath+"/") {
+					rc.continuation = token
+				}
+				if strings.HasPrefix(token, "agt_") && p.ResolvePrincipal == nil {
+					return s.Users.ResolveBearer(r.Context(), token)
+				}
+				return identity.Anonymous(""), nil
+			}
 		}
-		token := fields[1]
-		if !strings.HasPrefix(token, "agt_") && !strings.HasPrefix(token, "kct_") && !strings.HasPrefix(token, "inv_") {
-			continue
-		}
-		rc.stateless = true
+		kept = append(kept, value)
+	}
+	if stripped {
 		r.Header = r.Header.Clone()
-		r.Header.Del("Authorization")
-		if len(values) != 1 || len(fields) != 2 {
-			return nil, identity.ErrInvalidCredentials
+		if len(kept) == 0 {
+			r.Header.Del("Authorization")
+		} else {
+			r.Header["Authorization"] = kept
 		}
-		if strings.HasPrefix(token, "kct_") && strings.HasPrefix(r.URL.Path, knockPath+"/") {
-			rc.continuation = token
-		}
-		if strings.HasPrefix(token, "agt_") && p.ResolvePrincipal == nil {
-			return s.Users.ResolveBearer(r.Context(), token)
-		}
-		return identity.Anonymous(""), nil
 	}
 	if p.ResolvePrincipal != nil {
 		return p.ResolvePrincipal(w, r, s), nil
@@ -517,6 +528,18 @@ func (p *Public) pagelikeAPI(w http.ResponseWriter, r *http.Request, rc *reqCtx)
 		out := map[string]any{"authenticated": pr.Authenticated, "site": rc.site.Name}
 		if pr.Authenticated {
 			out["sub"], out["email"], out["email_verified"], out["name"], out["roles"] = pr.Sub, pr.Email, pr.EmailVerified, pr.Name, pr.Roles
+			if pr.CredentialID != "" {
+				out["cred_id"] = pr.CredentialID
+			}
+			if pr.Label != "" {
+				out["label"] = pr.Label
+			}
+			if pr.Sponsor != "" {
+				out["sponsor"] = pr.Sponsor
+			}
+			if pr.DelegatedBy != "" {
+				out["delegated_by"] = pr.DelegatedBy
+			}
 			if pr.Picture != "" {
 				out["picture"] = pr.Picture
 			}
