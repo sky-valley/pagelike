@@ -58,6 +58,10 @@ type reqCtx struct {
 	site      *site.Site
 	principal *identity.Principal
 	host      string
+	// stateless: the request showed an agent credential, valid or not, so
+	// its answer sets no cookie and is nobody else's to keep.
+	stateless bool
+	agents    *bool // agentSignIn's answer, once asked
 }
 
 // Methods pagelike implements on the public plane (sent in Allow on 405).
@@ -80,16 +84,12 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 	}
 	// Apply these at commit time, after processors, blob caching, 304
 	// handling and error rendering have finished replacing headers.
-	stateless := len(r.Header.Values("Authorization")) != 0 && p.ResolvePrincipal == nil
 	out.beforeWrite = func(status int) {
-		if stateless {
-			w.Header().Del("Set-Cookie")
-		}
-		if rc.principal != nil && rc.principal.AuthKind == "bearer" {
+		if rc.stateless {
 			w.Header().Set("Cache-Control", privateNoStore)
 			w.Header().Del("Set-Cookie")
 		}
-		if status == http.StatusUnauthorized {
+		if status == http.StatusUnauthorized && p.agentSignIn(r, rc) {
 			p.challenge(w.Header(), r)
 		}
 	}
@@ -117,7 +117,7 @@ func (p *Public) Serve(w http.ResponseWriter, r *http.Request, s *site.Site) {
 		p.fail(w, r, rc, err)
 		return
 	}
-	if r.URL.Path == metadataPath {
+	if r.URL.Path == metadataPath && p.agentSignIn(r, rc) {
 		p.protectedResource(w, r, rc)
 		return
 	}

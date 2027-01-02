@@ -85,9 +85,51 @@ func stringArray(v []string) string {
 
 var agentSubject = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
+// agentTables reports whether this site has agent tables, and makes them
+// first when create is set. A site has them from its first credential and not before: most sites never use agent sign-in, and a managed
+// host cannot. Whatever only reads or ends agent state finds nothing on a
+// site without them, and makes nothing there.
+func (u *Users) agentTables(ctx context.Context, create bool) (bool, error) {
+	if err := u.schema(); err != nil {
+		return false, err
+	}
+	if u.agents.Load() {
+		return true, nil
+	}
+	if create {
+		if _, err := u.DB.ExecContext(ctx, agentSchema); err != nil {
+			return false, err
+		}
+		u.agents.Store(true)
+		return true, nil
+	}
+	// Asked each time while there are none: the command line makes them in
+	// another process. The last table of the schema stands for all of it.
+	var one int
+	err := u.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_credentials'`).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	u.agents.Store(true)
+	return true, nil
+}
+
+// AgentsInUse reports whether the site holds an agent credential. Ended
+// credentials still count until the janitor removes them.
+func (u *Users) AgentsInUse(ctx context.Context) bool {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
+		return false
+	}
+	var one int
+	return u.DB.QueryRowContext(ctx, `SELECT 1 FROM agent_credentials LIMIT 1`).Scan(&one) == nil
+}
+
 // CreateBearerCredential returns the plaintext exactly once, on success.
 func (u *Users) CreateBearerCredential(ctx context.Context, o CredentialOptions) (string, *Credential, error) {
-	if err := u.schema(); err != nil {
+	if _, err := u.agentTables(ctx, true); err != nil {
 		return "", nil, err
 	}
 	return mintBearer(ctx, u.DB, o, time.Now())
@@ -157,7 +199,7 @@ func scanCredential(row interface{ Scan(...any) error }, extra ...any) (*Credent
 }
 
 func (u *Users) ListCredentials(ctx context.Context) ([]Credential, error) {
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
 		return nil, err
 	}
 	q := `SELECT ` + credentialColumns + ` FROM agent_credentials`
@@ -178,8 +220,10 @@ func (u *Users) ListCredentials(ctx context.Context) ([]Credential, error) {
 }
 
 func (u *Users) GetCredential(ctx context.Context, id string) (*Credential, error) {
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil {
 		return nil, err
+	} else if !ok {
+		return nil, sql.ErrNoRows
 	}
 	return scanCredential(u.DB.QueryRowContext(ctx, `SELECT `+credentialColumns+` FROM agent_credentials WHERE id=?`, id))
 }
@@ -189,8 +233,10 @@ func (u *Users) ResolveBearer(ctx context.Context, token string) (*Principal, er
 	if !strings.HasPrefix(token, "agt_") || len(token) != 4+base64.RawURLEncoding.EncodedLen(32) {
 		return nil, ErrInvalidCredentials
 	}
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil {
 		return nil, err
+	} else if !ok {
+		return nil, ErrInvalidCredentials
 	}
 	hash := tokenHash(token)
 	var stored string
@@ -205,19 +251,23 @@ func (u *Users) ResolveBearer(ctx context.Context, token string) (*Principal, er
 		// Best effort. Concurrent first reads must not overwrite a newer stamp.
 		u.DB.ExecContext(ctx, `UPDATE agent_credentials SET last_used_ms = ? WHERE id=? AND last_used_ms=?`, now, c.ID, c.LastUsedMS)
 	}
+	return agentPrincipal(c), nil
+}
+
+func agentPrincipal(c *Credential) *Principal {
 	pr := &Principal{Authenticated: true, Sub: c.Sub, Username: c.Sub, Roles: c.Roles,
-		AuthKind: c.AuthKind, CredentialID: c.ID, Sponsor: c.Sponsor, DelegatedBy: c.DelegatedBy}
+		AuthKind: c.AuthKind, CredentialID: c.ID, Label: c.Label, Sponsor: c.Sponsor, DelegatedBy: c.DelegatedBy}
 	// Composition, reactions and templated rules also read Claims directly.
 	pr.Claims = requestClaims(pr)
 	if len(c.Roles)+len(c.Resources)+len(c.Methods) > 0 {
 		pr.Scope = &ScopeCeiling{Roles: c.Roles, Resources: c.Resources, Methods: c.Methods}
 	}
-	return pr, nil
+	return pr
 }
 
 // CredentialActive checks liveness without recording another use.
 func (u *Users) CredentialActive(ctx context.Context, id string) bool {
-	if u.schema() != nil || id == "" {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok || id == "" {
 		return false
 	}
 	var one int
@@ -228,8 +278,10 @@ func (u *Users) CredentialActive(ctx context.Context, id string) bool {
 // store.Open configures _txlock=immediate. Acquire the writer before
 // reading the revocation tree.
 func (u *Users) agentWrite(ctx context.Context, fn func(*sql.Tx, time.Time) error) error {
-	if err := u.schema(); err != nil {
+	if ok, err := u.agentTables(ctx, false); err != nil {
 		return err
+	} else if !ok {
+		return sql.ErrNoRows
 	}
 	tx, err := u.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -266,6 +318,9 @@ func (u *Users) RevokeCredential(ctx context.Context, id string, cascade bool) e
 }
 
 func (u *Users) RevokeCredentialsBySub(ctx context.Context, sub string) error {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
+		return err
+	}
 	return u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE agent_credentials SET status='revoked', revoked_ms=?
 			WHERE sub=? AND status='active'`, now.UnixMilli(), sub); err != nil {
@@ -277,6 +332,9 @@ func (u *Users) RevokeCredentialsBySub(ctx context.Context, sub string) error {
 
 // PruneAgents retains ended credentials for the same grace period as sessions.
 func (u *Users) PruneAgents(ctx context.Context) error {
+	if ok, err := u.agentTables(ctx, false); err != nil || !ok {
+		return err
+	}
 	return u.agentWrite(ctx, func(tx *sql.Tx, now time.Time) error {
 		_, err := tx.ExecContext(ctx, `
 			DELETE FROM agent_credentials WHERE (expires_ms > 0 AND expires_ms <= ?1)

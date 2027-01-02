@@ -1,14 +1,91 @@
 cases:
-  - id: authz.agent.discovery
-    title: L0 exposes protected resource metadata without signing in
+  - id: authz.agent.quiet
+    title: A site without agent sign-in refuses as it always did and advertises nothing
     area: permissions-identity
     feature: public agent discovery
-    evidence: documented
-    source: "RFC 9728 §§2, 3, 5 (2025-04); pagelike Phase 1 closed knock default"
+    evidence: inferred
+    source: "R-PERM-55 (live 2026-09-28: a 401 carries no challenge) kept for every site that neither lets agents knock nor holds an agent credential; docs/spec/permissions-identity.md R-PERM-71 (2027-01-02)"
     confidence: high
     requires: []
     root: true
     live: false
+    site:
+      settings: {default_get: deny}
+      files:
+        - path: "/.well-known/oauth-protected-resource"
+          content_type: text/html
+          body: '<html><body>the site''s own page</body></html>'
+      rules:
+        - {actor: "*", resource: "/.well-known/*", method: GET, action: allow}
+    steps:
+      - name: a refusal names no way in
+        as: anonymous
+        request: {method: GET, path: "${P}/private.html"}
+        expect:
+          status: 401
+          headers_absent: [WWW-Authenticate, Link, Vary, Cache-Control]
+          body_not_contains: [agent-knock]
+      - name: the discovery address is the site's own
+        as: anonymous
+        request: {method: GET, path: "/.well-known/oauth-protected-resource"}
+        expect: {status: 200, body_contains: ["the site's own page"], body_not_contains: [pagelike_agent_auth]}
+      - name: a wrong agent token is refused and told nothing
+        as: anonymous
+        request: {method: GET, path: "/.well-known/oauth-protected-resource", headers: {Authorization: "Bearer agt_invalid"}}
+        expect:
+          status: 401
+          headers: {Cache-Control: "private, no-store"}
+          headers_absent: [WWW-Authenticate, Link, Set-Cookie]
+
+  - id: authz.agent.other-authorization
+    title: An Authorization header that is not an agent's leaves a person signed in
+    area: permissions-identity
+    feature: public agent credentials
+    evidence: inferred
+    source: "R-PERM-71 (client-source SKILL:329, demo-source SHOP admin-auth.html): an Authorization header creates no principal and stays visible to the site's code; it removes none either, as before agent credentials"
+    confidence: high
+    requires: [multi-actor, liquid]
+    live: false
+    actors:
+      visitor1: {sub: member}
+      worker: {bearer: {}}
+    site:
+      settings: {default_get: deny}
+      files:
+        - path: "${P}/member.html"
+          body: '<html xmlns:p="https://pagelove.org/1.0"><body><p p:template="text/liquid">[{{ request.auth.username }}|{{ request.headers.authorization }}]</p></body></html>'
+      rules:
+        - {actor: users, resource: "${P}/member.html", method: GET, action: allow}
+    steps:
+      - name: the application's own bearer
+        as: visitor1
+        request: {method: GET, path: "${P}/member.html", headers: {Authorization: "Bearer the-apps-own-token"}}
+        expect: {status: 200, body_contains: ['[member|Bearer the-apps-own-token]']}
+      - name: Basic
+        as: visitor1
+        request: {method: GET, path: "${P}/member.html", headers: {Authorization: "Basic dXNlcjpwYXNz"}}
+        expect: {status: 200, body_contains: ['[member|Basic dXNlcjpwYXNz]']}
+      - name: an authoring key is hidden without losing the session
+        as: visitor1
+        request: {method: GET, path: "${P}/member.html", headers: {Authorization: "Bearer pk_example"}}
+        expect: {status: 200, body_contains: ['[member|]'], body_not_contains: [pk_example]}
+      - name: an agent token beside a session is the agent's alone
+        as: visitor1
+        request: {method: GET, path: "${P}/member.html", headers: {Authorization: "Bearer agt_invalid"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Cache-Control: "private, no-store"}}
+
+  - id: authz.agent.discovery
+    title: L0 exposes protected resource metadata without signing in, once a site has agent sign-in
+    area: permissions-identity
+    feature: public agent discovery
+    evidence: documented
+    source: "RFC 9728 §§2, 3, 5 (2025-04); docs/spec/permissions-identity.md R-PERM-55 (2027-01-02)"
+    confidence: high
+    requires: [multi-actor]
+    root: true
+    live: false
+    actors:
+      worker: {bearer: {}}
     site:
       settings: {default_get: deny}
     steps:
@@ -21,7 +98,7 @@ cases:
             WWW-Authenticate: 'Bearer realm="${HOST}", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"'
             Link: '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"'
             Cache-Control: "private, no-store"
-            Vary: Authorization
+            Vary: "Authorization"
       - name: read metadata outside document policy
         as: anonymous
         request: {method: GET, path: "/.well-known/oauth-protected-resource"}
@@ -90,16 +167,16 @@ cases:
           status: 200
           headers: {Cache-Control: "private, no-store"}
           headers_absent: [Set-Cookie]
-          body_contains: ['"authenticated":true', '"sub":"reader"', '"roles":["readers"]']
+          body_contains: ['"authenticated":true', '"sub":"reader"', '"cred_id":', '"roles":["readers"]']
       - name: invalid agent overrides signed-in cookie on open resource
         as: visitor1
         request: {method: GET, path: "${P}/open.html", headers: {Authorization: "Bearer agt_invalid"}}
-        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: Authorization, Cache-Control: "private, no-store"}}
+        expect: {status: 401, headers_absent: [Set-Cookie], headers: {Vary: "Authorization", Cache-Control: "private, no-store"}}
       - name: authoring key has no public role
         as: author
         plane: public
         request: {method: GET, path: "${P}/member.html"}
-        expect: {status: 401, headers_absent: [Set-Cookie]}
+        expect: {status: 401}
       - name: public credential has no authoring access
         as: worker
         plane: dav

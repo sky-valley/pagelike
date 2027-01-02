@@ -55,42 +55,46 @@ func (p *Public) authEndpoint(w http.ResponseWriter, r *http.Request, rc *reqCtx
 	return true
 }
 
-// An explicit Authorization header never borrows a browser session. Only
-// cookie clients receive a new session on first contact (R-PERM-64/65).
+// Only agent credentials suppress session fallback (R-PERM-71).
 func (p *Public) principal(w http.ResponseWriter, r *http.Request, rc *reqCtx) (*identity.Principal, error) {
 	s := rc.site
+	// Application-defined headers remain visible to triggers. Only an
+	// agent bearer displaces the visitor's session, even if it is invalid.
 	values := r.Header.Values("Authorization")
-	if len(values) > 1 {
-		return nil, identity.ErrInvalidCredentials
-	}
-	if len(values) == 1 {
-		fields := strings.Fields(values[0])
-		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") {
-			token := fields[1]
-			// Application-defined bearer headers remain available to triggers.
-			if strings.HasPrefix(token, "agt_") || strings.HasPrefix(token, "pk_") {
-				r.Header = r.Header.Clone()
-				r.Header.Del("Authorization")
-				if len(fields) != 2 {
-					return nil, identity.ErrInvalidCredentials
-				}
-				if strings.HasPrefix(token, "agt_") && p.ResolvePrincipal == nil {
-					return s.Users.ResolveBearer(r.Context(), token)
-				}
-				return identity.Anonymous(""), nil
-			}
+	for _, value := range values {
+		fields := strings.Fields(value)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "Bearer") {
+			continue
 		}
+		token := fields[1]
+		if strings.HasPrefix(token, "pk_") {
+			// Never expose authoring keys to the site (ADR-0006). Continue
+			// checking other values for an ambiguous agent credential.
+			r.Header = r.Header.Clone()
+			r.Header.Del("Authorization")
+			continue
+		}
+		if !strings.HasPrefix(token, "agt_") {
+			continue
+		}
+		rc.stateless = true
+		r.Header = r.Header.Clone()
+		r.Header.Del("Authorization")
+		if len(values) != 1 || len(fields) != 2 {
+			return nil, identity.ErrInvalidCredentials
+		}
+		if p.ResolvePrincipal == nil {
+			return s.Users.ResolveBearer(r.Context(), token)
+		}
+		return identity.Anonymous(""), nil
 	}
 	if p.ResolvePrincipal != nil {
 		return p.ResolvePrincipal(w, r, s), nil
 	}
-	if len(values) != 0 {
-		return identity.Anonymous(""), nil
-	}
 	if pr := p.devPrincipal(r, s); pr != nil {
 		return pr, nil
 	}
-	if r.URL.Path == metadataPath {
+	if r.URL.Path == metadataPath && p.agentSignIn(r, rc) {
 		return identity.Anonymous(""), nil
 	}
 	pol := p.cookiePolicy(r, s)
@@ -110,6 +114,15 @@ func (p *Public) origin(r *http.Request) string {
 		return "https://" + r.Host
 	}
 	return "http://" + r.Host
+}
+
+// Only sites holding credentials advertise agent sign-in (R-PERM-55).
+func (p *Public) agentSignIn(r *http.Request, rc *reqCtx) bool {
+	if rc.agents == nil {
+		on := p.ResolvePrincipal == nil && rc.site.Users.AgentsInUse(r.Context())
+		rc.agents = &on
+	}
+	return *rc.agents
 }
 
 // RFC 9728 §5.1. Keep the PageLove denial document intact.
@@ -471,6 +484,18 @@ func (p *Public) pagelikeAPI(w http.ResponseWriter, r *http.Request, rc *reqCtx)
 		out := map[string]any{"authenticated": pr.Authenticated, "site": rc.site.Name}
 		if pr.Authenticated {
 			out["sub"], out["email"], out["email_verified"], out["name"], out["roles"] = pr.Sub, pr.Email, pr.EmailVerified, pr.Name, pr.Roles
+			if pr.CredentialID != "" {
+				out["cred_id"] = pr.CredentialID
+			}
+			if pr.Label != "" {
+				out["label"] = pr.Label
+			}
+			if pr.Sponsor != "" {
+				out["sponsor"] = pr.Sponsor
+			}
+			if pr.DelegatedBy != "" {
+				out["delegated_by"] = pr.DelegatedBy
+			}
 			if pr.Picture != "" {
 				out["picture"] = pr.Picture
 			}

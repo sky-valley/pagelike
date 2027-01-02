@@ -37,6 +37,7 @@ type Principal struct {
 	Session       string         // session id (also set for anonymous visitors)
 	AuthKind      string
 	CredentialID  string
+	Label         string // display only, never an authorization claim
 	Sponsor       string
 	DelegatedBy   string
 	Scope         *ScopeCeiling

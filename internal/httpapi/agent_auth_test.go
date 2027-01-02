@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	_ "github.com/sky-valley/pagelike/internal/compose" // exercise real R-COMP-32 bindings
 	"github.com/sky-valley/pagelike/internal/identity"
 	"github.com/sky-valley/pagelike/internal/server"
 	"github.com/sky-valley/pagelike/internal/site"
@@ -90,7 +91,7 @@ func TestAgentBoundaries(t *testing.T) {
 	if _, err := p.s.Store.DB().Exec("UPDATE agent_credentials SET expires_ms=1 WHERE id=?", eid); err != nil {
 		t.Fatal(err)
 	}
-	for _, header := range []string{auth, expired, "Bearer agt_invalid", "Bearer " + p.key, "Basic dGVzdA==", ""} {
+	for _, header := range []string{auth, expired, "Bearer agt_invalid"} {
 		h["Authorization"] = header
 		r := p.do("GET", "t.localhost", "/doc.html", "", h)
 		privateResponse(t, r, 401)
@@ -98,18 +99,53 @@ func TestAgentBoundaries(t *testing.T) {
 			t.Fatal("missing denial document or Vary")
 		}
 		r = p.do("GET", "t.localhost", "/open.html", "", h)
-		if strings.Contains(header, "agt_") {
-			privateResponse(t, r, 401)
-		} else if r.StatusCode != 200 || len(r.Cookies()) != 0 {
-			t.Error("non-agent authorization should be anonymous on open path")
-		}
+		privateResponse(t, r, 401)
 		r.Body.Close()
+	}
+	// An Authorization header that is not an agent's is the application's,
+	// as before agents (R-PERM-71): the person signed in stays signed in.
+	for _, header := range []string{"Bearer " + p.key, "Bearer the-apps-own-token", "Basic dGVzdA==", ""} {
+		h["Authorization"] = header
+		for path, want := range map[string]string{"/doc.html": "Members only", "/open.html": "Open"} {
+			r := p.do("GET", "t.localhost", path, "", h)
+			if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, want) || r.Header.Get("Cache-Control") == "private, no-store" {
+				t.Errorf("a signed-in person visiting %s: %d, Cache-Control %q", path, r.StatusCode, r.Header.Get("Cache-Control"))
+			}
+		}
+	}
+
+	p.author("/session.html", `<html xmlns:p="https://pagelove.org/1.0"><body><p p:template="text/liquid">[{{ request.auth.username }}|{{ request.headers.authorization }}]</p></body></html>`)
+	h["Authorization"] = "Bearer " + p.key
+	r = p.do("GET", "t.localhost", "/session.html", "", h)
+	if body := readAll(r); r.StatusCode != 200 || !strings.Contains(body, "[member|]") || strings.Contains(body, p.key) {
+		t.Error("an authoring key must stay hidden and leave the visitor signed in")
+	}
+}
+
+func TestAgentWhoamiDetails(t *testing.T) {
+	p := agentPlane(t)
+	auth, id := p.agent(identity.CredentialOptions{Sub: "worker", Label: "Editor", Sponsor: "team", DelegatedBy: "leader", Methods: []string{"PUT"}})
+	for _, method := range []string{"GET", "HEAD"} {
+		r := p.do(method, "t.localhost", "/-pagelike/whoami", "", map[string]string{"Authorization": auth})
+		privateResponse(t, r, 200)
+		body := readAll(r)
+		if method == "HEAD" {
+			if body != "" {
+				t.Error("HEAD returned a body")
+			}
+			continue
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(body), &got); err != nil || got["sub"] != "worker" || got["cred_id"] != id || got["label"] != "Editor" || got["sponsor"] != "team" || got["delegated_by"] != "leader" {
+			t.Errorf("whoami: %s (%v)", body, err)
+		}
 	}
 }
 
 func TestAgentDiscovery(t *testing.T) {
 	const meta = "/.well-known/oauth-protected-resource"
 	p := agentPlane(t)
+	p.agent(identity.CredentialOptions{Sub: "worker"})
 	p.srv.Config.Handler.(*server.Server).Public.TrustProxy = true
 	h := map[string]string{"X-Forwarded-Proto": "https"}
 	r := p.do("GET", "t.localhost:8443", "/doc.html", "", h)

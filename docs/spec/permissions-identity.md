@@ -940,12 +940,11 @@ finalize(result, method, isSSE):
 - **Cases:** `authz.actor.401-vs-403`, `authz.error.403-for-authenticated`.
 
 ### R-PERM-55 — The 401 document
-- **pagelike divergence (keep-standard, decision 0005).** RFC 9110 §15.5.2
-  requires a challenge. Public authorization refusals include a Bearer
-  challenge with `resource_metadata` (RFC 9728 §5.1), a link to
-  `/.well-known/oauth-protected-resource`, `Vary: Authorization` and
-  `Cache-Control: private, no-store`. The observed PageLove response below
-  remains covered by `authz.error.401-no-www-authenticate.live`.
+- **pagelike extension.** A standalone site holding an agent credential
+  adds a Bearer challenge with `resource_metadata` (RFC 9728 §5.1), a link
+  to `/.well-known/oauth-protected-resource`, `Vary: Authorization` and
+  `Cache-Control: private, no-store` (`authz.agent.discovery`). Other sites
+  retain the ordinary document path and the refusal below (`authz.agent.quiet`).
 - **Behavior:** Status `401`, `Content-Type: text/html; charset=utf-8`, no
   `WWW-Authenticate` header, body exactly this template (whitespace as shown;
   `{resource}` is the canonical document path of the request, e.g. `/index.html`
@@ -1173,17 +1172,17 @@ finalize(result, method, isSSE):
 
 ### R-PERM-71 — API keys and `Authorization` headers are not end-user identity
 - **pagelike extension.** A valid per-site `agt_` bearer authenticates an
-  agent on the public plane. Explicit authorization suppresses cookie
-  fallback. The server removes `pk_` and `agt_` bearer headers
-  before composition or reactions. Other application-defined headers retain
-  the behavior below.
+  agent on the public plane. The token is removed before composition and
+  reactions. It suppresses session fallback even when invalid (401). The
+  response is `private, no-store` without `Set-Cookie`. Scoped credentials
+  can read `/-pagelike/whoami` with GET or HEAD. JSON includes `cred_id`
+  and any `label` (display only), `sponsor` and `delegated_by`.
 - **Behavior:** Console API keys (`pk_…`, `Authorization: Bearer`) authenticate
-  the console and the WebDAV authoring plane only. On the public plane an
-  `Authorization` header (Bearer or Basic) does not create a principal: the
-  request stays anonymous (so a refusal is `401`), and the header remains visible
-  to triggers (`Context.request.headers["authorization"]`, lowercase name).
-  pagelike MAY later add explicit per-site key→principal mappings (plan §Security
-  boundaries); none exist by default.
+  the console and WebDAV only. On the public plane the server strips these
+  keys before templates or triggers (ADR-0006) and preserves the session.
+  Other application headers (Basic or a custom bearer) remain visible to
+  triggers (`Context.request.headers["authorization"]`). They neither create
+  nor suppress identity (`authz.agent.other-authorization`).
 - **Evidence:** client-source (skill), demo-source (Basic-auth shop gate).
   **Confidence:** medium.
 - **Source:** SKILL:329; SKILL-R:538-540; SHOP admin-auth.html:5-35.
