@@ -547,7 +547,8 @@ func TestAgentInviteSubject(t *testing.T) {
 	if bad["error_description"] != "invalid or missing sub; use 1-64 characters [A-Za-z0-9._-] starting alphanumeric, or pass a bound invite" {
 		t.Fatal("missing subject guidance")
 	}
-	p.agentCall("POST", "knock", "", "", `{"invite":"`+token+`","sub":"worker"}`, 201)
+	p.agentCall("POST", "knock", "", "", `{"invite":"`+token+`","sub":"worker"}`, 409)
+	p.agentCall("POST", "knock", "", "", `{"invite":"`+token+`","sub":"helper"}`, 201)
 }
 
 // The reviewer rule predates the account. Neither a requested name nor
@@ -749,5 +750,83 @@ func TestAgentKnockMethodNotAllowed(t *testing.T) {
 				t.Fatalf("%s (%s): body %s missing %q", tc.method, tc.accept, body, sub)
 			}
 		}
+	}
+}
+
+func TestAgentActiveCredentialName(t *testing.T) {
+	p := newPlane(t, site.Settings{DefaultGet: "deny"})
+	p.mode("open")
+	p.author("/rules.html", `<html><body>
+<div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+<meta itemprop="actor" content="operator"><meta itemprop="resource" content="/-pagelike/agent/*">
+<meta itemprop="method" content="*"><meta itemprop="action" content="allow"></div>
+<div itemscope itemtype="https://pagelove.org/AuthorizationRule">
+<meta itemprop="actor" content="lead"><meta itemprop="resource" content="/lead.html">
+<meta itemprop="method" content="GET"><meta itemprop="action" content="allow"></div>
+</body></html>`)
+	p.author("/lead.html", "<html><body>Lead only</body></html>")
+	getLead := func(auth string, want int) {
+		t.Helper()
+		r := p.do("GET", "t.localhost", "/lead.html", "", map[string]string{"Authorization": auth})
+		privateResponse(t, r, want)
+		r.Body.Close()
+	}
+	op, _ := p.agent(identity.CredentialOptions{Sub: "operator"})
+	lead, leadID := p.agent(identity.CredentialOptions{Sub: "lead"})
+	getLead(lead, 200)
+
+	inv, _ := p.agentCall("POST", "invites", op, "", `{"methods":["GET"],"uses":2}`, 201)
+	invite := inv["invite_token"].(string)
+	bad, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+invite+`","sub":"lead"}`, 409)
+	if bad["error"] != "Conflict" || !strings.Contains(bad["error_description"].(string), "active agent credential") {
+		t.Fatalf("unexpected open invite conflict: %v", bad)
+	}
+	ok, _ := p.agentCall("POST", "knock", "", "", `{"invite":"`+invite+`","sub":"helper"}`, 201)
+	getLead("Bearer "+ok["access_token"].(string), 403)
+
+	k, h := p.agentCall("POST", "knock", "", "", `{"sub":"lead","methods":["GET"]}`, 202)
+	if _, leaked := k["sub_is_agent"]; leaked {
+		t.Fatalf("requester saw sub_is_agent: %v", k)
+	}
+	tag, poll := h.Get("ETag"), strings.TrimPrefix(h.Get("Location"), "/-pagelike/agent/")
+	kct := "Bearer " + k["continuation_token"].(string)
+	p.agentCall("GET", poll, kct, "", "", 202)
+
+	r := p.do("GET", "t.localhost", "/-pagelike/agent/knocks", "", map[string]string{"Authorization": op, "Accept": "text/html"})
+	htmlBody := readAll(r)
+	if r.StatusCode != 200 || !strings.Contains(htmlBody, `itemprop="sub_is_agent">true<`) || !strings.Contains(htmlBody, `itemprop="sub_is_account">false<`) {
+		t.Fatalf("HTML review view missing sub_is_agent: %d %s", r.StatusCode, htmlBody)
+	}
+	r = p.do("GET", "t.localhost", "/-pagelike/agent/knocks", "", map[string]string{"Authorization": op, "Accept": "application/json"})
+	var listed []map[string]any
+	if err := json.Unmarshal([]byte(readAll(r)), &listed); err != nil || len(listed) != 1 || listed[0]["sub_is_agent"] != true || listed[0]["sub_is_account"] != false {
+		t.Fatalf("JSON review view: %v (%v)", listed, err)
+	}
+	path := "knocks/" + listed[0]["id"].(string) + "/approve"
+	body := `{"user_code":"` + k["user_code"].(string) + `","approval_digest":"` + listed[0]["approval_digest"].(string) + `"}`
+	refused, _ := p.agentCall("POST", path, op, tag, body, 409)
+	if refused["error"] != "Conflict" || !strings.Contains(refused["error_description"].(string), "active agent credential") {
+		t.Fatalf("approve as asked: %v", refused)
+	}
+	wait, _ := p.agentCall("GET", poll, kct, "", "", 202)
+	if _, leaked := wait["sub_is_agent"]; leaked {
+		t.Fatalf("poll leaked sub_is_agent: %v", wait)
+	}
+	renamed := `{"user_code":"` + k["user_code"].(string) + `","approval_digest":"` + listed[0]["approval_digest"].(string) + `","sub":"lead-helper"}`
+	approved, _ := p.agentCall("POST", path, op, tag, renamed, 200)
+	if approved["sub"] != "lead-helper" || approved["sub_is_agent"] != false {
+		t.Fatalf("renamed approval: %v", approved)
+	}
+	claimed, _ := p.agentCall("GET", poll, kct, "", "", 200)
+	getLead("Bearer "+claimed["access_token"].(string), 403)
+
+	if err := p.s.Users.RevokeCredential(t.Context(), leadID, false); err != nil {
+		t.Fatal(err)
+	}
+	k2, h2 := p.agentCall("POST", "knock", "", "", `{"sub":"lead","methods":["GET"]}`, 202)
+	after, _ := p.agentCall("POST", "knocks/"+k2["id"].(string)+"/approve", op, h2.Get("ETag"),
+		`{"user_code":"`+k2["user_code"].(string)+`","approval_digest":"`+k2["approval_digest"].(string)+`"}`, 200)
+	if after["sub"] != "lead" || after["sub_is_agent"] != false {
+		t.Fatalf("revoked lead should allow reuse: %v", after)
 	}
 }

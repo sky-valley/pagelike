@@ -153,7 +153,7 @@ func (p *Public) agentError(w http.ResponseWriter, r *http.Request, rc *reqCtx, 
 	case errors.Is(err, identity.ErrDigest):
 		e = errdoc.New(409, "Conflict", "approval_digest missing or does not match the current pending knock; refetch /-pagelike/agent/knocks and retry")
 	case errors.Is(err, identity.ErrSubTaken):
-		e = errdoc.New(409, "Conflict", "that sub is an existing account's name, and its holder would be that person to every rule that names them; send another sub, or as an operator send this sub yourself to allow it")
+		e = errdoc.New(409, "Conflict", "that sub is held by an existing account or active agent credential, and its holder would match every rule that names it; choose another sub, or as an operator approve with this sub explicitly to allow it")
 	case errors.Is(err, identity.ErrDelegatedSub):
 		e = errdoc.New(400, "InvalidGrant", "%s", identity.ErrDelegatedSub.Error())
 	case errors.Is(err, identity.ErrGone):
@@ -463,12 +463,13 @@ func knockItem(k *identity.Knock) agentItem {
 }
 
 // reviewItem is a knock as its reviewer reads it, with what they must not
-// miss: empty lists ask for no limit, and an account's name asks to be that
-// person. The requester's own view (knockItem) says neither, so a knock
-// cannot be used to ask which names are accounts.
+// miss: empty lists ask for no limit, and an existing account or active agent
+// credential's name asks to match every rule that names it. The requester's
+// own view (knockItem) says none of these, so a knock cannot be used to ask
+// which names are taken.
 func reviewItem(k *identity.Knock) agentItem {
 	v := knockItem(k)
-	v["unrestricted"], v["sub_is_account"] = k.Grant.Unrestricted(), k.AccountName
+	v["unrestricted"], v["sub_is_account"], v["sub_is_agent"] = k.Grant.Unrestricted(), k.AccountName, k.AgentName
 	return v
 }
 

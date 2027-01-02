@@ -5,6 +5,13 @@
 - Console API keys (`pk_…`) are now hidden from site code (templates,
   composition and triggers) on the public plane, which v0.8.0 did not do.
   Other `Authorization` header values and browser sessions are preserved.
+- Active agent credential subjects are protected like local account names:
+  operator open invites refuse them with 409, approve-as-asked refuses them
+  with 409 unless the operator explicitly supplies `sub`, and reviewers see
+  `sub_is_agent` beside `sub_is_account`.
+- Because `ag_` is now reserved (case-insensitively) for server-assigned
+  delegated credentials, an existing local account or identity link named
+  `ag_...` can no longer be updated.
 
 ## v0.8.0 — 2027-01-02
 

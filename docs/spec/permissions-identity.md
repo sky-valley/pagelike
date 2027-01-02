@@ -1576,8 +1576,9 @@ For bearer admission use the following steps.
    untrusted data. The reviewer's view, and only theirs, says two things
    the lists alone do not: `unrestricted` is true when the request names no
    roles, resources or methods, which asks for everything the site's rules
-   give its name, and `sub_is_account` is true when the name asked for is an
-   existing local account's. Verify the request and code independently. POST
+   give its name, `sub_is_account` is true when the name asked for is an
+   existing local account's, and `sub_is_agent` is true when it is held by an
+   active agent credential. Verify the request and code independently. POST
    `knocks/ID/approve` with the item's ETag in `If-Match`, the `user_code`,
    the reviewed item's `approval_digest` and any narrowed grant. Omitted
    scope fields retain the request. A missing or mismatched digest returns
@@ -1593,15 +1594,19 @@ For bearer admission use the following steps.
 
 R-PERM-SUBJECT (pagelike extension, 2027-01-02). Rules can grant rights
 to a subject even before an account exists (R-PERM-11, R-PERM-13).
-Approval as requested for an existing account returns 409 and leaves the
-knock pending. An operator can explicitly grant that `sub` (CLI `--sub`)
-or choose another. An open operator invite refuses an account name with
-the same 403 as any refused invite. Only the reviewer sees account status.
+Approval as requested for an existing account or an active agent credential
+returns 409 and leaves the knock pending. An operator can explicitly grant
+that `sub` (CLI `--sub`) or choose another. An open operator invite refuses
+an account name with the same 403 as any refused invite, and refuses an
+active agent credential's name with 409. Revoked and expired agent
+credentials do not block reuse. Only the reviewer sees `sub_is_account` and
+`sub_is_agent`.
 
 Delegated credentials always receive `ag_<id>`, using the full 32 hex
 digits of the random credential ID. The `ag_` prefix is reserved regardless
-of case. A delegator supplying `sub` on an invite or approval, or a holder
-supplying it on delegated redemption, gets 400 `InvalidGrant`. A pending
+of case, so an existing local account or identity link named `ag_...` can no
+longer be updated. A delegator supplying `sub` on an invite or approval, or a
+holder supplying it on delegated redemption, gets 400 `InvalidGrant`. A pending
 knock's digest still covers the original requested subject. Delegated
 approval leaves the subject empty until claim. Use roles in authorization
 rules and `label` only for display. See `authz.agent.account-name` and

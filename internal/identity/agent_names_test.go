@@ -129,6 +129,94 @@ func TestAnAgentTakesAnAccountsNameOnlyOnAnOperatorsWord(t *testing.T) {
 	}
 }
 
+func TestAnAgentTakesAnActiveAgentNameOnlyOnAnOperatorsWord(t *testing.T) {
+	u, ctx := newUsers(t), t.Context()
+	a := Admission{Mode: "open", GlobCovers: func(p, c string) bool {
+		return strings.HasSuffix(p, "/*") && strings.HasPrefix(c, strings.TrimSuffix(p, "*"))
+	}}
+	operator := Approver{Sub: "operator"}
+	_, lead := mint(t, u, CredentialOptions{Sub: "lead", DepthRemaining: 1, MaxActiveChildren: 2, MaxInvitesHour: 2})
+	_, revoked := mint(t, u, CredentialOptions{Sub: "revoked-agent"})
+	if err := u.RevokeCredential(ctx, revoked.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	_, expired := mint(t, u, CredentialOptions{Sub: "expired-agent"})
+	if _, err := u.DB.ExecContext(ctx, `UPDATE agent_credentials SET expires_ms=1 WHERE id=?`, expired.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Upsert(ctx, User{Sub: "both"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	mint(t, u, CredentialOptions{Sub: "both"})
+
+	knock := func(sub string) *AdmissionResult {
+		t.Helper()
+		out, err := u.CreateKnock(ctx, a, KnockRequest{Sub: sub})
+		if err != nil {
+			t.Fatalf("knock for %q failed: %v", sub, err)
+		}
+		return out
+	}
+	approve := func(out *AdmissionResult, by Approver, g CredentialOptions) (*Knock, error) {
+		return u.ApproveKnock(ctx, out.Knock.ID, 1, out.UserCode, out.Knock.ApprovalDigest(), by, a, g)
+	}
+
+	asked := knock("lead")
+	both := knock("both")
+	oldRevoked := knock("revoked-agent")
+	oldExpired := knock("expired-agent")
+	listed, err := u.ListKnocks(ctx)
+	if err != nil || len(listed) != 4 {
+		t.Fatal(len(listed), err)
+	}
+	for _, k := range listed {
+		wantAccount := k.Grant.Sub == "both"
+		wantAgent := k.Grant.Sub == "lead" || k.Grant.Sub == "both"
+		if k.AccountName != wantAccount || k.AgentName != wantAgent {
+			t.Errorf("sub=%q account=%v(want %v) agent=%v(want %v)", k.Grant.Sub, k.AccountName, wantAccount, k.AgentName, wantAgent)
+		}
+	}
+	if k, err := u.GetKnock(ctx, asked.Knock.ID); err != nil || k.AccountName || !k.AgentName {
+		t.Fatalf("GetKnock(lead): %+v %v", k, err)
+	}
+	if _, err := approve(asked, operator, CredentialOptions{}); !errors.Is(err, ErrSubTaken) {
+		t.Fatalf("approve lead as asked: %v, want ErrSubTaken", err)
+	}
+	if k, err := u.GetKnock(ctx, asked.Knock.ID); err != nil || k.Status != "pending" || k.Version != 1 {
+		t.Fatalf("refused approval mutated knock: %+v %v", k, err)
+	}
+	if k, err := approve(oldRevoked, operator, CredentialOptions{}); err != nil || k.AgentName {
+		t.Fatalf("revoked credential blocked reuse: %+v %v", k, err)
+	}
+	if k, err := approve(oldExpired, operator, CredentialOptions{}); err != nil || k.AgentName {
+		t.Fatalf("expired credential blocked reuse: %+v %v", k, err)
+	}
+	if k, err := approve(asked, operator, CredentialOptions{Sub: "lead-helper"}); err != nil || k.AgentName || k.Grant.Sub != "lead-helper" {
+		t.Fatalf("approve under another name: %+v %v", k, err)
+	}
+	if k, err := approve(knock("lead"), operator, CredentialOptions{Sub: "lead"}); err != nil || !k.AgentName || k.Grant.Sub != "lead" {
+		t.Fatalf("explicit operator approval for lead: %+v %v", k, err)
+	}
+	delegator := Approver{Sub: lead.Sub, CredentialID: lead.ID, Delegator: true}
+	if k, err := approve(both, delegator, CredentialOptions{}); err != nil || k.AccountName || k.AgentName || k.Grant.Sub != "" {
+		t.Fatalf("delegated approval should clear both flags: %+v %v", k, err)
+	}
+
+	_, token, err := u.CreateInvite(ctx, a, operator, CredentialOptions{}, 3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.CreateKnock(ctx, a, KnockRequest{Invite: token, Sub: "lead"}); !errors.Is(err, ErrSubTaken) {
+		t.Fatalf("open invite as active agent lead: %v, want ErrSubTaken", err)
+	}
+	if out, err := u.CreateKnock(ctx, a, KnockRequest{Invite: token, Sub: "revoked-agent"}); err != nil || out.Credential.Sub != "revoked-agent" {
+		t.Fatalf("open invite reusing revoked agent name: %v", err)
+	}
+	if out, err := u.CreateKnock(ctx, a, KnockRequest{Invite: token, Sub: "expired-agent"}); err != nil || out.Credential.Sub != "expired-agent" {
+		t.Fatalf("open invite reusing expired agent name: %v", err)
+	}
+}
+
 func TestReservedDelegatedSubject(t *testing.T) {
 	u, ctx := newUsers(t), t.Context()
 	for _, sub := range []string{"ag_child", "Ag_child", "AG_child"} {

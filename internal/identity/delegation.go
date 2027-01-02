@@ -22,10 +22,10 @@ var (
 	ErrDigest         = errors.New("identity: approval digest mismatch")
 	ErrGone           = errors.New("identity: knock expired or claimed")
 	ErrDelegatedSub   = errors.New("identity: delegated credentials receive a server-assigned ag_<id> sub; omit sub and pass label for a display name and use roles for AuthorizationRules")
-	// ErrSubTaken: the name is a local account's, and whoever carries it has
-	// what the site's rules give that person. Only an operator who names it
-	// themselves gives it to an agent.
-	ErrSubTaken = errors.New("identity: that name is an existing account's; an operator may approve it by naming the sub themselves")
+	// ErrSubTaken: the name is held by an existing account or active agent
+	// credential, and whoever carries it has what the site's rules give that
+	// subject. Only an operator who names it themselves gives it to an agent.
+	ErrSubTaken = errors.New("identity: that name is held by an existing account or active agent credential; an operator may approve it by naming the sub themselves")
 )
 
 // Admission contains only site policy. Never populate it from a request.
@@ -165,6 +165,13 @@ func (a Admission) constrain(ctx context.Context, tx *sql.Tx, now time.Time, by 
 func accountName(ctx context.Context, tx *sql.Tx, sub string) (bool, error) {
 	var taken bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE sub=?)`, sub).Scan(&taken)
+	return taken, err
+}
+
+// activeAgentName reports whether sub is held by an active agent credential.
+func activeAgentName(ctx context.Context, tx *sql.Tx, now time.Time, sub string) (bool, error) {
+	var taken bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE sub=? AND status='active' AND (expires_ms=0 OR expires_ms>?))`, sub, now.UnixMilli()).Scan(&taken)
 	return taken, err
 }
 
@@ -335,6 +342,11 @@ func redeemInvite(ctx context.Context, tx *sql.Tx, now time.Time, a Admission, i
 			return nil, err
 		} else if taken {
 			return nil, ErrAdmission
+		}
+		if taken, err := activeAgentName(ctx, tx, now, in.Sub); err != nil {
+			return nil, err
+		} else if taken {
+			return nil, ErrSubTaken
 		}
 		g.Sub = in.Sub
 	}
