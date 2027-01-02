@@ -1,0 +1,111 @@
+# Probe of 2027-01-02: does a sub-select reach the receiver's own root element?
+# R-SESSEL-211 says "the receiver itself never matches", with medium confidence:
+# the docs say only that a sub-select "runs a CSS selector against an element's
+# subtree". No observation before this one asks the question at a root. Each
+# step records a body; expectations stay loose until the answers are in.
+defaults:
+  area: sessel
+  evidence: live-observed
+  confidence: high
+  requires: [sessel]
+cases:
+  - id: sessel.probe-0102.root-select
+    title: "Probe: does a sub-select match its receiver when the receiver is a document, a parsed fragment or an element?"
+    feature: sub-select
+    live: true
+    source: "probe 2027-01-02"
+    notes: >-
+      R-SESSEL-211, R-SESSEL-205, R-SESSEL-244. Step by step: a stored document's root through a sub-select and through
+      `from self`; a parsed fragment's root; the same markup through Element.fromString; a fragment wrapped in a bare
+      div; a parsed full document; a queried element; and what `isa Document` says of each.
+    site:
+      files:
+        - path: "${P}/doc.html"
+          body: |
+            <!DOCTYPE html>
+            <html lang="en" class="pr0102"><body><h1 data-case="${P}">Root-q0102</h1><section class="s"><li>a</li><li>b</li></section></body></html>
+      rules:
+        - {actor: "*", resource: "${P}/*", method: [GET, QUERY, PUT], action: Allow}
+    steps:
+      - name: stored document root, sub-select beside from self
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: '[self.${html}.count(), self.${.pr0102}.count(), self.${*}.count(), (${html} from self).count(), (${.pr0102} from self).count(), (${*} from self).count()]'
+        expect:
+          status: 200
+      - name: parsed fragment root
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: |
+            let d = Document.parse("<div class='card'><p>Hello</p></div>");
+            [d.${.card}.count(), d.${div}.count(), d.${*}.count(), d.${p}.count(), d.attr("class")]
+        expect:
+          status: 200
+      - name: the same markup through Element.fromString
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: |
+            let e = Element.fromString("<div class='card'><p>Hello</p></div>");
+            [e.${.card}.count(), e.${div}.count(), e.${*}.count(), e.${p}.count(), e.attr("class")]
+        expect:
+          status: 200
+      - name: a fragment wrapped in a bare div
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: |
+            let d = Document.parse("<div>" + "<div class='note'>x</div>" + "</div>");
+            [d.${div}.count(), d.${.note}.count(), d.${*}.count(), d.children().count()]
+        expect:
+          status: 200
+      - name: parsed full document
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: |
+            let d = Document.parse("<!DOCTYPE html><html class='full'><body><p>x</p></body></html>");
+            [d.${html}.count(), d.${.full}.count(), d.${body}.count(), d.${p}.count()]
+        expect:
+          status: 200
+      - name: a queried element
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: |
+            let s = (${section} from self).first();
+            [s.${section}.count(), s.${.s}.count(), s.${*}.count(), s.${li}.count()]
+        expect:
+          status: 200
+      - name: isa Document of the current document
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: 'self isa Document'
+        expect:
+          status: 200
+      - name: isa Document of a parsed fragment
+        as: author
+        request:
+          method: QUERY
+          path: "${P}/doc.html"
+          headers: {Content-Type: "text/sessel"}
+          body: 'Document.parse("<div class=''card''><p>Hello</p></div>") isa Document'
+        expect:
+          status: 200
